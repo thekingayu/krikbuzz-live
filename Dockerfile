@@ -1,4 +1,4 @@
-FROM node:20-bookworm-slim AS build
+FROM node:24-bookworm-slim AS build
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends python3 make g++ ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY package*.json ./
@@ -8,7 +8,7 @@ COPY shared ./shared
 COPY vite.config.js postcss.config.cjs tailwind.config.cjs ./
 RUN npm run build && npm prune --omit=dev --no-audit --no-fund
 
-FROM node:20-bookworm-slim AS runtime
+FROM node:24-bookworm-slim AS runtime
 WORKDIR /app
 ENV NODE_ENV=production PORT=3000 DB_PATH=/app/data/krikbuzz.db
 RUN mkdir -p /app/data && chown node:node /app/data

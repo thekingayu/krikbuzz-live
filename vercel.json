@@ -1,0 +1,18 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "vite",
+  "installCommand": "npm ci --include=dev --no-audit --no-fund",
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
+  "cleanUrls": true,
+  "functions": {
+    "api/runtime.js": {
+      "includeFiles": "server/schema.sql",
+      "maxDuration": 300
+    }
+  },
+  "rewrites": [
+    { "source": "/ws", "destination": "/api/runtime" },
+    { "source": "/api/:route*", "destination": "/api/runtime?__route=:route*" }
+  ]
+}

@@ -10,7 +10,7 @@ Follow a T20 chase ball by ball, call the next over and ask who turned the game.
 
 ## Run locally
 
-Use Node.js 20 and npm. One process serves the web app, REST API and WebSocket hub. SQLite initializes on first start. The default setup works without a Gemini key or Redis.
+Use Node.js **24.x** and npm. One process serves the web app, REST API and WebSocket hub. SQLite initializes on first start. The default setup works without a Gemini key or Redis.
 
 ```sh
 git clone https://github.com/thekingayu/krikbuzz-live.git
@@ -96,15 +96,17 @@ Every ball gets an immediate local line. To conserve quota, Gemini enriches **a 
 
 ## Test and deploy
 
+**Vercel preview** · Import the repository root with the checked-in [Vercel configuration](vercel.json). The [preview function](api/runtime.js) handles both the REST API and WebSocket upgrades. Each warm instance has its own temporary match, accounts and chat. The public demo admin password is disabled there. For durable history and shared fan sessions, run the Node service on a host with a persistent volume. [Deployment details](docs/reference.md#vercel-preview)
+
 Run these from the repository root. The latency results below are from local runs on one machine. They describe that setup and do not establish internet performance.
 
 | Command | What it checks | Recorded result |
 | --- | --- | --- |
-| `npm test` | Rules, API contract, permissions, archive and UI calculations | **40 passed** in 7 files |
+| `npm test` | Rules, API contract, permissions, archive, UI calculations and Vercel routes | **44 passed** in 8 files |
 | `npm run build` | Production build | Root and 10 page URLs |
 | `npm run loadtest` | Running server, 50 clients × 8 balls | **400/400**, maximum 40 ms |
 | `npm run reconnect` | Running server, interrupted connection | Ordered replay through live delivery |
-| `npm run test:traffic` | Accelerated match, innings and game rollover | **11,200** deliveries, maximum 110 ms |
+| `npm run test:traffic` | Accelerated match, innings and game rollover | **12,850** deliveries, maximum 47 ms |
 | `npm run test:redis` | Test Redis, two processes and leader loss | **500/500**, maximum 8 ms before failover |
 | `npm run test:gemini` | Commentary, answer, allowed chat and blocked chat | **4/4** in one run. Other attempts saw 503s and timeouts. |
 

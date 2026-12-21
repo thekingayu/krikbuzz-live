@@ -150,6 +150,16 @@ npm run test:traffic
 npm run test:redis
 ```
 
+### Vercel preview
+
+Import the repository root on Vercel with Fluid compute enabled. Keep the Vite framework and the commands from [vercel.json](../vercel.json). Both npm manifests select Node 24.x, a supported version for the locked `better-sqlite3` native binary. Vite builds the page documents into `dist`. Clean URLs serve routes such as `/analytics` directly.
+
+The [function entry point](../api/runtime.js) exports one HTTP server with Express and the WebSocket upgrade listener. The rewrites send `/api/*` and `/ws` to it. Vercel owns the listener. The [preview settings](../server/vercel.js) keep the database in memory, generate a signing key per instance and ignore local Redis and file paths. To enable administrator access, set a private `ADMIN_PASSWORD` different from the published demo password. Configure Gemini only through server-side environment variables.
+
+A new instance starts a separate simulation. Its database, users, picks, model limits and subscriptions are temporary. The simulator can pause without active requests. WebSocket connections have a [function duration limit](https://vercel.com/docs/functions/websockets). The client retries, but [function-local storage](https://vercel.com/docs/functions/runtimes) cannot guarantee replay across instances. Use a persistent host with the container below for an always-on match and durable accounts.
+
+After deployment, check `/api/health` and `/api/matches/demo`. Set `BASE_URL` to the HTTPS deployment origin and run `npm run reconnect` to check WebSocket replay and live delivery.
+
 ### Containers
 
 For a single local container, use a persistent named volume. The runtime runs as the node user. Keep the admin credentials private and override the demo defaults before exposing the port beyond localhost.

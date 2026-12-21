@@ -2,7 +2,7 @@
 
 [Home](README.md) · [System diagrams](architecture.md) · [API reference](docs/reference.md#http-and-websocket-contract) · [Test results](#measured-locally)
 
-Run `npm install && npm start` with Node 20 in the extracted project. In Windows PowerShell 5, run each command on a separate line. Open [Live](http://localhost:3000/live). The supplied source starts a fresh database. A second browser profile makes a useful second fan.
+Run `npm install && npm start` with Node 24 in the extracted project. In Windows PowerShell 5, run each command on a separate line. Open [Live](http://localhost:3000/live). The supplied source starts a fresh database. A second browser profile makes a useful second fan. Use the persistent service for multi-instance judging. The [Vercel preview](docs/reference.md#vercel-preview) has instance-local storage.
 
 ## A four-minute demo
 
@@ -38,16 +38,16 @@ Open History, select an earlier game and follow its Analytics, Players and Ask l
 
 ## Measured locally
 
-These samples used Node 20.20.2. All latency values below measure receipt on local sockets from the delivery timestamp. Public network and device latencies will differ. Match length varies because the simulator randomizes deliveries.
+The clean installation, production build, automated suite and accelerated traffic check used Node 24.18.0. The other samples used Node 20.20.2 before the runtime change. All socket latency values below measure receipt on local sockets from the delivery timestamp. Public network and device latencies will differ. Match length varies because the simulator randomizes deliveries.
 
 | Check | Result |
 | --- | --- |
-| `npm test` | 40 tests passed across seven files |
+| `npm test` | 44 tests passed across eight files, including the [Vercel preview checks](test/vercel.test.js) |
 | `npm run build` | Production build passed with ten page URLs plus the root document |
 | `npm run test:gemini` | Four real checks passed in one run with Gemini 3.5 Flash-Lite. Commentary 2,398 ms, grounded answer 1,027 ms, accepted chat 1,033 ms, denied chat 663 ms. The blocked message returned 422 and never appeared in storage. Separate runs saw intermittent Google 503 errors and timeouts. In these cases the local response remains available and the real API test reports a failed check. |
 | `npm run loadtest` against the running preview | 50 clients × 8 consecutive balls, 400 of 400 received, maximum 40 ms |
 | `npm run reconnect` | Ordered replay and live continuation, sequences 4484 through 4488 |
-| `npm run test:traffic` | 50 clients, 11,200 deliveries, two innings and one rollover, maximum latency 110 ms, largest delivery interval 123 ms at accelerated speed |
+| `npm run test:traffic` | 50 clients, 12,850 deliveries, two innings and one rollover, maximum latency 47 ms, largest delivery interval 133 ms at accelerated speed |
 | `npm run test:redis` | 25 clients per process, 500 of 500 received, maximum 8 ms. All clients saw chat. After stopping the leader, 25 surviving clients received the next sequence within 1,754 ms |
 | Offline browser reload | Test server stopped at 100/5 after 9.1 overs. The saved view reopened. Offline Ask returned 10.91 runs per over and 10 sixes, matching the fixture. |
 | Replay browser check | Selected a saved wicket after changing filters. Playback returned to 16/1 at 2.0 overs and focused the keyboard slider. |
