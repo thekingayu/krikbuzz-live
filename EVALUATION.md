@@ -1,5 +1,7 @@
 # Krikbuzz Live | Evaluation guide
 
+[Home](README.md) · [System diagrams](architecture.md) · [API reference](docs/reference.md#http-and-websocket-contract) · [Test results](#measured-locally)
+
 Run `npm install && npm start` with Node 20 in the extracted project. In Windows PowerShell 5, run each command on a separate line. Open [Live](http://localhost:3000/live). The supplied source starts a fresh database. A second browser profile makes a useful second fan.
 
 ## A four-minute demo
@@ -14,6 +16,8 @@ Run `npm install && npm start` with Node 20 in the extracted project. In Windows
 8. Sign in separately with the local administrator credentials in [README](README.md#run-locally). Open **Admin dashboard** for pause, speed, simulator state, fan-out metrics, AI mode, model counters and moderation reasons. Avoid pausing or resetting during timed tests.
 
 ## Demonstrating the archive
+
+[Review all 224 deliveries from match 17](docs/match-17.csv) · [See the scoring chart](README.md#how-the-chase-ended)
 
 Open History, select an earlier game and follow its Analytics, Players and Ask links. Switch innings, inspect an individual over, and compare batting leaders. Ask “Who is the highest scorer from previous to previous match?” The answer includes the game number and a link to its data. The browser check during match 19 selected match 17 and returned Ishaan Patel with 101 from 60. This answer changes as the simulator progresses. The two completed games are also cached when you visit Ask online.
 
@@ -58,4 +62,4 @@ The Redis run used a temporary Redis 6.0.16 server on the same computer. The Com
 - Visit `/api/health` and `/api/matches/demo`. Set `BASE_URL` in the test process to the HTTPS origin without a trailing slash. Run `npm run loadtest` and `npm run reconnect` from a clock-synchronized machine. The scripts derive the WebSocket URL automatically.
 - Verify microphone capture, Hindi and English device voices, PWA installation and a real background wicket alert on the target device. Automated tests exercised Web Push encryption, stale-subscription cleanup and service-worker display with simulated transports. A physical phone, permission prompts and live push delivery remain device checks.
 
-See [Walkthrough answers](README.md#walkthrough-answers) for the replay protocol, AI safeguards and the main constraints at 100,000 concurrent fans. Deployment commands are in [Test and deploy](README.md#test-and-deploy). The optional Git bundle can be opened with `git clone Krikbuzz-Live.bundle Krikbuzz-history` from its containing directory.
+See [Walkthrough answers](README.md#walkthrough-answers) for the replay protocol, AI safeguards and the main constraints at 100,000 concurrent fans. The [architecture guide](architecture.md) traces a reconnect and the [operations guide](docs/reference.md#test-and-deploy) includes container and deployment commands.

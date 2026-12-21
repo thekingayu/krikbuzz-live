@@ -2,7 +2,11 @@ node_modules/
 dist/
 data/
 .env
-.env.local
+.env.*
+!.env.example
+*.pem
+*.key
+*.sqlite*
 *.db
 *.db-wal
 *.db-shm
