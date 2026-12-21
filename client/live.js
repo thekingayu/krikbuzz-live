@@ -37,6 +37,7 @@ export async function api(url, body, method) {
     if (r.status === 401 && url.startsWith(path)) window.dispatchEvent(new Event('session-expired'))
     throw Object.assign(new Error(msg || 'Please try again'), { status: r.status })
   }
+  if (url === path + '/ask' && r.headers.get('X-Answer-Source') === 'Gemini') data.generated = true
   return data
 }
 export function useResource(url, key) {
@@ -159,7 +160,9 @@ export function useLive(onEvent) {
               handler.current({ type: 'connected', missed })
             }
           } else if (m.type === 'commentary') {
-            setBalls((a) => a.map((b) => (b.seq === m.seq ? { ...b, commentary: m.text } : b)))
+            setBalls((a) =>
+              a.map((b) => (b.seq === m.seq ? { ...b, commentary: m.text, generated: m.generated } : b)),
+            )
           } else if (m.type === 'innings_summary') {
             setMatch((s) =>
               s && s.game === m.game

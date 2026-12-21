@@ -20,7 +20,7 @@ import {
 import { nextOver, buckets, template, overLabel } from '../shared/cricket'
 import { Heading, Link, Chip, Resource, Modal } from './common'
 import { cachedAnswer } from '../shared/offline'
-import { path, api, read, save } from './live'
+import { path, api, read, save, useResource } from './live'
 
 export function Predict({ m, picks, user, login, notify, history = false, crowd }) {
   const s = m.scoreboard
@@ -323,7 +323,15 @@ export function Feed({ balls, mini, catchUp, rail }) {
                   {hi ? (
                     <p>{template(b, true)}</p>
                   ) : b.commentary ? (
-                    <p>{b.commentary}</p>
+                    <p>
+                      {!!b.generated && (
+                        <span className="model-badge">
+                          <Sparkles size={12} />
+                          Gemini
+                        </span>
+                      )}
+                      {b.commentary}
+                    </p>
                   ) : (
                     <div className="skeleton mt-2" />
                   )}
@@ -413,6 +421,12 @@ export function Chat({ state, user, login, notify, compact }) {
           </button>
         </div>
       )}
+      {user && (
+        <p className="model-note">
+          Chat is moderated. When enabled, Gemini checks messages for abuse. Keep personal details
+          private.
+        </p>
+      )}
     </section>
   )
 }
@@ -425,6 +439,16 @@ const suggestions = [
   'What’s the partnership?',
 ]
 export function Ask({ notify, match, balls, status }) {
+  const recent = useResource(path + '/recent', match.game + '-' + status)
+  const [archive, setArchive] = useState(() => read('recent', []))
+  useEffect(() => {
+    if (recent.data) {
+      setArchive(recent.data)
+      save('recent', recent.data)
+    }
+  }, [recent.data])
+  const initial = Number(new URLSearchParams(location.search).get('game'))
+  const [game, setGame] = useState(initial > 0 && Number.isSafeInteger(initial) ? initial : 0)
   const [autoRead, setAutoRead] = useState(read('autoRead', false))
   const [question, setQuestion] = useState(''),
     [log, setLog] = useState([]),
@@ -445,11 +469,12 @@ export function Ask({ notify, match, balls, status }) {
     setQuestion('')
     try {
       const offline = status !== 'live' && status !== 'connecting'
-      const answer = offline
-        ? cachedAnswer(match, balls, q, lang)
-        : (await api(path + '/ask', { question: q, lang })).answer
+      const info = offline
+        ? { answer: cachedAnswer(match, balls, q, lang, game || undefined, archive) }
+        : await api(path + '/ask', { question: q, lang, game: game || undefined })
+      const { answer, generated } = info
       if (autoRead) speak(answer)
-      setLog((a) => [{ question: q, answer, offline }, ...a.slice(0, 14)])
+      setLog((a) => [{ question: q, answer, offline, generated }, ...a.slice(0, 14)])
     } catch (e) {
       setQuestion(q)
       notify(e.message)
@@ -504,7 +529,31 @@ export function Ask({ notify, match, balls, status }) {
       >
         Ask the match
       </Heading>
-      <p className="muted">Explore the numbers from this game, one question at a time.</p>
+      <div className="scope-pick">
+        <label htmlFor="match-choice">
+          <History size={17} />
+          Search in
+        </label>
+        <select id="match-choice" value={game} onChange={(e) => setGame(Number(e.target.value))}>
+          <option value={0}>Live · Match {match.game}</option>
+          {archive
+            .filter((x) => x.forGame === match.game)
+            .map((x) => (
+              <option key={x.game} value={x.game}>
+                Match {x.game} · {x.relative === 1 ? 'Previous' : 'Two matches ago'}
+              </option>
+            ))}
+          {!!game && !archive.some((x) => x.game === game && x.forGame === match.game) && (
+            <option value={game}>Match {game}</option>
+          )}
+        </select>
+        <a href="/history">
+          All matches <ArrowRight size={14} />
+        </a>
+      </div>
+      <p className="muted">
+        Ask about a player, an over or an earlier match. A match named in your question takes priority.
+      </p>
       <form
         className="composer"
         onSubmit={(e) => {
@@ -514,7 +563,7 @@ export function Ask({ notify, match, balls, status }) {
       >
         <input
           aria-label="Match question"
-          placeholder={listening ? 'Listening…' : 'Ask about this match…'}
+          placeholder={listening ? 'Listening…' : 'Ask a match question…'}
           value={question}
           maxLength="240"
           onChange={(e) => setQuestion(e.target.value)}
@@ -552,7 +601,12 @@ export function Ask({ notify, match, balls, status }) {
               'पावरप्ले का स्कोर?',
               'साझेदारी कितनी है?',
             ]
-          : suggestions
+          : [
+              ...(game
+                ? []
+                : ['Who scored the most runs in the previous match?', 'Top scorer two matches ago?']),
+              ...suggestions,
+            ]
         ).map((x) => (
           <button key={x} className="secondary" onClick={() => ask(x)} disabled={busy}>
             {x}
@@ -571,6 +625,17 @@ export function Ask({ notify, match, balls, status }) {
                 <Volume2 size={19} />
               </button>
             </p>
+            {l.generated && (
+              <span className="model-badge">
+                <Sparkles size={12} />
+                Gemini · verified against the scorecard
+              </span>
+            )}
+            {/^Match \d+ ·/.test(l.answer) && (
+              <a className="archive-ref" href={'/analytics?game=' + l.answer.split(' ')[1]}>
+                View match stats <ArrowRight size={14} />
+              </a>
+            )}
           </div>
         ))}
       </div>

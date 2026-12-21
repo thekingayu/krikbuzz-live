@@ -148,7 +148,7 @@ export function Preferences({ close, user, logout, notify, install }) {
           </button>
         )}
         {user?.role === 'admin' && (
-          <a href="#admin" onClick={close}>
+          <a href="/admin" onClick={close}>
             <Shield size={19} /> Admin dashboard
           </a>
         )}
@@ -248,6 +248,8 @@ export function Admin({ m, notify }) {
                       </span>
                       <span>{ai.failed} failed or timed out</span>
                       <span>{ai.rejected} rejected by checks</span>
+                      <span>{ai.skipped} skipped by limits</span>
+                      <span>Last error · {ai.lastError || 'None'}</span>
                       <span>
                         {ai.running} active · {ai.waiting} queued
                       </span>

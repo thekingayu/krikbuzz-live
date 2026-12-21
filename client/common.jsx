@@ -3,7 +3,7 @@ import { X, RefreshCw, ChevronRight } from 'lucide-react'
 import { squads, mark } from '../shared/cricket'
 export function Brand() {
   return (
-    <a href="#live" className="brand" aria-label="Krikbuzz Live home">
+    <a href="/live" className="brand" aria-label="Krikbuzz Live home">
       <svg viewBox="0 0 52 34" fill="currentColor" aria-hidden>
         <path d="M7 6h22l-6 4H4zM2 15h20v4H0zM8 24h15l4 4H5z" />
         <circle cx="34" cy="17" r="16" stroke="var(--bg)" strokeWidth="2" />
@@ -73,7 +73,7 @@ export function Link({ to, children, onClick }) {
     </>
   )
   return to ? (
-    <a className="text-action" href={'#' + to}>
+    <a className="text-action" href={'/' + to}>
       {inner}
     </a>
   ) : (

@@ -15,26 +15,41 @@ import {
   X,
   ChevronDown,
   Download,
+  ChartNoAxesCombined,
+  Users,
+  History,
+  LayoutGrid,
 } from 'lucide-react'
 import { useLive, useResource, api, path, read, save } from './live'
 import { Scorecard, Hero, Probability, Summary, Charts } from './Score'
 import { Board, Chat, Feed, Ask, Predict, Digest } from './Fans'
 import { Admin, Login, Preferences, shareScore } from './Account'
-import { Brand, Retry, Loading } from './common'
+import { Brand, Retry, Loading, Modal } from './common'
 import { Replay, Matchups, AudioOptions, ToolRail, useAudio } from './MatchTools'
 import { nextOver } from '../shared/cricket'
 import './styles.css'
 import './extras.css'
+import { AnalysisPage, ScoreRibbon, LivePulse, HistoryPage } from './DataPages'
+import { pages, titleFor } from '../shared/pages'
+import './data.css'
 
 const tabs = [
   ['Live', Radio],
+  ['Analytics', ChartNoAxesCombined],
+  ['Players', Users],
+  ['History', History],
   ['Feed', List],
   ['Predict', Target],
   ['Chat', MessageCircle],
   ['Ask', Sparkles],
   ['Board', Trophy],
 ]
-const active = () => location.hash.slice(1) || 'live'
+const active = () => {
+  const hash = location.hash.slice(1)
+  const route = location.pathname.slice(1).replace(/\.html$/, '')
+  return Object.hasOwn(pages, hash) ? hash : Object.hasOwn(pages, route) ? route : 'live'
+}
+const phoneTabs = ['Live', 'Analytics', 'Predict', 'Ask']
 const names = tabs.map(([v]) => v.toLowerCase())
 function App() {
   const [view, setView] = useState(active()),
@@ -121,7 +136,7 @@ function App() {
     setSession(data)
     identify(data?.token)
     setDialog('')
-    if (!data && active() === 'admin') location.hash = 'live'
+    if (!data && active() === 'admin') location.assign('/live')
   }
   useEffect(() => {
     const navigate = () => {
@@ -137,6 +152,40 @@ function App() {
       finish(null)
       notify('Your session ended. Please log in again.')
     }
+    // Preserve the WebSocket and hands-free commentary when moving between pages.
+    // Direct visits, modified clicks and reloads use the standalone HTML entry points.
+    const go = (e) => {
+      const link = e.target.closest('a[href]')
+      if (
+        !link ||
+        e.defaultPrevented ||
+        e.button !== 0 ||
+        e.metaKey ||
+        e.altKey ||
+        e.ctrlKey ||
+        e.shiftKey ||
+        link.target ||
+        link.hasAttribute('download')
+      )
+        return
+      const dest = new URL(link.href)
+      if (dest.origin !== location.origin || !Object.hasOwn(pages, dest.pathname.slice(1))) return
+      e.preventDefault()
+      history.pushState({}, '', dest)
+      setDialog('')
+      navigate()
+      setNavigation((n) => n + 1)
+      requestAnimationFrame(() => document.querySelector('main')?.focus({ preventScroll: true }))
+    }
+    const back = () => {
+      setDialog('')
+      navigate()
+      setNavigation((n) => n + 1)
+    }
+    if (Object.hasOwn(pages, location.hash.slice(1)))
+      history.replaceState({}, '', '/' + active() + location.search)
+    document.addEventListener('click', go)
+    window.addEventListener('popstate', back)
     window.addEventListener('hashchange', navigate)
     window.addEventListener('beforeinstallprompt', prompt)
     window.addEventListener('appinstalled', done)
@@ -146,6 +195,8 @@ function App() {
         if (e.status === 401) expired()
       })
     return () => {
+      document.removeEventListener('click', go)
+      window.removeEventListener('popstate', back)
       window.removeEventListener('hashchange', navigate)
       window.removeEventListener('beforeinstallprompt', prompt)
       window.removeEventListener('appinstalled', done)
@@ -160,6 +211,10 @@ function App() {
     close = () => setDialog('')
   const page =
     view === 'admin' && user?.role === 'admin' ? 'admin' : names.includes(view) ? view : 'live'
+  const [navigation, setNavigation] = useState(0)
+  useEffect(() => {
+    document.title = titleFor(page)
+  }, [page])
   const s = m?.scoreboard
   const predict = m && (
     <Predict
@@ -197,13 +252,22 @@ function App() {
             {tabs.map(([label, Icon]) => (
               <a
                 key={label}
-                href={'#' + label.toLowerCase()}
+                className={phoneTabs.includes(label) ? 'primary-tab' : 'wide-tab'}
+                href={'/' + label.toLowerCase()}
                 aria-current={page === label.toLowerCase() ? 'page' : undefined}
               >
                 <Icon size={18} strokeWidth={2} />
                 {label}
               </a>
             ))}
+            <button
+              className={'all-pages ' + (phoneTabs.some((t) => t.toLowerCase() === page) ? '' : 'on')}
+              onClick={() => setDialog('pages')}
+              aria-label="More pages"
+            >
+              <LayoutGrid size={19} />
+              More
+            </button>
           </nav>
           <div className="tools">
             <button
@@ -237,7 +301,23 @@ function App() {
           </div>
         </div>
       </header>
-      <main className="wrap">
+      {dialog === 'pages' && (
+        <Modal title="All pages" close={close}>
+          <div className="menu-grid">
+            {tabs.map(([label, Icon]) => (
+              <a
+                key={label}
+                href={'/' + label.toLowerCase()}
+                aria-current={page === label.toLowerCase() ? 'page' : undefined}
+              >
+                <Icon size={23} />
+                {label}
+              </a>
+            ))}
+          </div>
+        </Modal>
+      )}
+      <main className="wrap" tabIndex={-1}>
         <h1 className="sr-only">Krikbuzz Live · Mumbai Mavericks vs Delhi Dynamos</h1>
         {status !== 'live' && status !== 'connecting' && (
           <div className="banner" role="status">
@@ -259,58 +339,64 @@ function App() {
           )
         ) : (
           <>
-            <Hero
-              match={m}
-              status={status}
-              bursts={bursts}
-              notify={notify}
-              share={() =>
-                shareScore(m, notify).catch((e) => {
-                  if (e.name !== 'AbortError') notify('Couldn’t share the score. Please retry.')
-                })
-              }
-            />
-            <div className={'layout page-' + page}>
-              <div className="stack" key={page}>
-                {page === 'live' && (
-                  <>
-                    {stats}
-                    {feed}
-                    {graphs}
-                  </>
-                )}
-                {page === 'feed' && feed}
-                {page === 'predict' && predict}
-                {page === 'ask' && (
-                  <>
-                    <Ask notify={notify} match={m} balls={balls} status={status} />
-                    {graphs}
-                  </>
-                )}
-                {page === 'chat' && chatView}
-                {page === 'board' && boardView}
-                {page === 'admin' && <Admin m={m} notify={notify} />}
+            {page === 'live' ? (
+              <Hero
+                match={m}
+                status={status}
+                bursts={bursts}
+                notify={notify}
+                share={() =>
+                  shareScore(m, notify).catch((e) => {
+                    if (e.name !== 'AbortError') notify('Couldn’t share the score. Please retry.')
+                  })
+                }
+              />
+            ) : (
+              <ScoreRibbon match={m} status={status} />
+            )}
+            {page === 'live' && <LivePulse m={m} balls={balls} />}
+            {page === 'history' ? (
+              <HistoryPage current={m.game} />
+            ) : page === 'analytics' || page === 'players' ? (
+              <AnalysisPage key={page + navigation} page={page} m={m} balls={balls} />
+            ) : (
+              <div className={'layout page-' + page}>
+                <div className="stack" key={page + navigation}>
+                  {page === 'live' && (
+                    <>
+                      {stats}
+                      {feed}
+                      {graphs}
+                    </>
+                  )}
+                  {page === 'feed' && feed}
+                  {page === 'predict' && predict}
+                  {page === 'ask' && <Ask notify={notify} match={m} balls={balls} status={status} />}
+                  {page === 'chat' && chatView}
+                  {page === 'board' && boardView}
+                  {page === 'admin' && <Admin m={m} notify={notify} />}
+                </div>
+                <aside className="stack">
+                  {page === 'predict' || page === 'board' ? (
+                    <>
+                      {page === 'predict' ? boardView : predict}
+                      {prob}
+                    </>
+                  ) : page === 'live' ? (
+                    <>
+                      {prob}
+                      {predict}
+                      {chatView}
+                    </>
+                  ) : (
+                    <>
+                      {prob}
+                      {page === 'feed' ? predict : feed}
+                    </>
+                  )}
+                </aside>
               </div>
-              <aside className="stack">
-                {page === 'predict' || page === 'board' ? (
-                  <>
-                    {page === 'predict' ? boardView : predict}
-                    {prob}
-                  </>
-                ) : page === 'live' ? (
-                  <>
-                    {prob}
-                    {predict}
-                    {chatView}
-                  </>
-                ) : (
-                  <>
-                    {prob}
-                    {page === 'feed' ? predict : feed}
-                  </>
-                )}
-              </aside>
-            </div>
+            )}
             <footer>
               <span>Simulated T20 match · Krikbuzz Live</span>
               {install && (

@@ -410,9 +410,7 @@ export function Charts({ s, balls }) {
                     rx={2}
                     fill={j ? 'var(--orange)' : 'var(--blue)'}
                   >
-                    <title>
-                      Over {i + 1} · {d.value} runs
-                    </title>
+                    <title>{'Over ' + (i + 1) + ' · ' + d.value + ' runs'}</title>
                   </rect>
                 ))
               ) : (

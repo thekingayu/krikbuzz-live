@@ -1,6 +1,6 @@
 # Krikbuzz Live | Evaluation guide
 
-Run `npm install && npm start` with Node 20 in the extracted project. In Windows PowerShell 5, run each command on a separate line. Open [Live](http://localhost:3000/#live). The supplied source starts a fresh database. A second browser profile makes a useful second fan.
+Run `npm install && npm start` with Node 20 in the extracted project. In Windows PowerShell 5, run each command on a separate line. Open [Live](http://localhost:3000/live). The supplied source starts a fresh database. A second browser profile makes a useful second fan.
 
 ## A four-minute demo
 
@@ -12,6 +12,10 @@ Run `npm install && npm start` with Node 20 in the extracted project. In Windows
 6. Select **Replay**, filter to wickets, save a ball, switch filters and select the saved moment. Try the speed controls, archived matches and innings highlights. **Matchups** shows a batter's figures against individual bowlers. Use **Share** to save or send a PNG scorecard.
 7. Open the bell to opt into wicket alerts. **Test on this device** exercises the local display path. For a real background check, allow Web Push on a supported device and wait for a wicket with the app in the background. Installation and notification support depend on browser, operating system, permission and secure context.
 8. Sign in separately with the local administrator credentials in [README](README.md#run-locally). Open **Admin dashboard** for pause, speed, simulator state, fan-out metrics, AI mode, model counters and moderation reasons. Avoid pausing or resetting during timed tests.
+
+## Demonstrating the archive
+
+Open History, select an earlier game and follow its Analytics, Players and Ask links. Switch innings, inspect an individual over, and compare batting leaders. Ask “Who is the highest scorer from previous to previous match?” The answer includes the game number and a link to its data. The browser check during match 19 selected match 17 and returned Ishaan Patel with 101 from 60. This answer changes as the simulator progresses. The two completed games are also cached when you visit Ask online.
 
 ## What the checks cover
 
@@ -34,10 +38,11 @@ These samples used Node 20.20.2. All latency values below measure receipt on loc
 
 | Check | Result |
 | --- | --- |
-| `npm test` | 33 tests passed across five files |
-| `npm run build` | Production build passed |
-| `npm run loadtest` against the running preview | 50 clients × 8 consecutive balls, 400 of 400 received, maximum 6 ms |
-| `npm run reconnect` | Ordered replay and live continuation, sequences 771 through 775 |
+| `npm test` | 40 tests passed across seven files |
+| `npm run build` | Production build passed with ten page URLs plus the root document |
+| `npm run test:gemini` | Four real checks passed in one run with Gemini 3.5 Flash-Lite. Commentary 2,398 ms, grounded answer 1,027 ms, accepted chat 1,033 ms, denied chat 663 ms. The blocked message returned 422 and never appeared in storage. Separate runs saw intermittent Google 503 errors and timeouts. In these cases the local response remains available and the real API test reports a failed check. |
+| `npm run loadtest` against the running preview | 50 clients × 8 consecutive balls, 400 of 400 received, maximum 40 ms |
+| `npm run reconnect` | Ordered replay and live continuation, sequences 4484 through 4488 |
 | `npm run test:traffic` | 50 clients, 11,200 deliveries, two innings and one rollover, maximum latency 110 ms, largest delivery interval 123 ms at accelerated speed |
 | `npm run test:redis` | 25 clients per process, 500 of 500 received, maximum 8 ms. All clients saw chat. After stopping the leader, 25 surviving clients received the next sequence within 1,754 ms |
 | Offline browser reload | Test server stopped at 100/5 after 9.1 overs. The saved view reopened. Offline Ask returned 10.91 runs per over and 10 sixes, matching the fixture. |
@@ -48,7 +53,7 @@ The Redis run used a temporary Redis 6.0.16 server on the same computer. The Com
 ## Before a public evaluation
 
 - Keep a fresh production database on a durable local volume. Use a single machine with the supplied SQLite configuration. Configure a unique admin password and JWT secret before starting. Changing the bootstrap email alone does not remove a previous admin. Keep the JWT and VAPID keys stable across restarts and replicas.
-- Set `GEMINI_API_KEY` on the server to enable Gemini. Confirm the configured model is accessible and observe the admin request counters during commentary, a question and chat. No live key was present during local verification. The demo uses local templates, statistics and moderation rules without one. Local moderation can miss subtle abuse.
+- Set `GEMINI_API_KEY` on the server to enable Gemini. Confirm the configured model is accessible and observe the admin request counters during commentary, a question and chat. Real model checks used a user-confirmed free-tier project. The portable source uses local templates, statistics and moderation rules until a key is provided. Provider availability and free-tier quotas vary. Local moderation can miss subtle abuse.
 - Terminate TLS, forward WebSocket upgrades, preserve the public Host, and use the correct proxy trust settings. Keep one simulator active, disable idle suspension and expose only the web listener. Restrict Redis and database access. Configure backups and monitor disk growth as the match history accumulates.
 - Visit `/api/health` and `/api/matches/demo`. Set `BASE_URL` in the test process to the HTTPS origin without a trailing slash. Run `npm run loadtest` and `npm run reconnect` from a clock-synchronized machine. The scripts derive the WebSocket URL automatically.
 - Verify microphone capture, Hindi and English device voices, PWA installation and a real background wicket alert on the target device. Automated tests exercised Web Push encryption, stale-subscription cleanup and service-worker display with simulated transports. A physical phone, permission prompts and live push delivery remain device checks.

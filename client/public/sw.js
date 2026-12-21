@@ -1,4 +1,4 @@
-const version = 'krikbuzz-v1'
+const version = 'krikbuzz-v2'
 self.addEventListener('install', (e) =>
   e.waitUntil(
     (async () => {
@@ -54,11 +54,15 @@ self.addEventListener('fetch', (e) => {
           const missing = []
           for (const asset of assets) if (!(await cache.match(asset))) missing.push(asset)
           if (missing.length) await cache.addAll(missing)
-          await cache.put('/', response.clone())
+          await cache.put(url.pathname, response.clone())
         }
         return response
       } catch {
-        return (await cache.match('/')) || Response.error()
+        return (
+          (await cache.match(url.pathname)) ||
+          (e.request.mode === 'navigate' && (await cache.match('/'))) ||
+          Response.error()
+        )
       }
     })(),
   )
