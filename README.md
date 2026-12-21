@@ -1,6 +1,8 @@
 # Krikbuzz Live
 
-Krikbuzz Live follows a simulated T20 between the Mumbai Mavericks and Delhi Dynamos. The players, badges and match are fictional. Mumbai bat first. A new match starts about 20 seconds after the chase ends.
+Krikbuzz Live follows a simulated T20 between the Mumbai Mavericks and Delhi Dynamos. The players, badges and match are fictional. Mumbai bat first. The next innings or game begins on the next scheduled delivery. The demo therefore keeps its 2.5-second rhythm through match boundaries.
+
+See [the judging guide](EVALUATION.md) for a short demo, results from the local tests and the pre-deployment checklist.
 
 ## Run locally
 
@@ -18,8 +20,10 @@ The live screen shows the current players and recent balls. Use **Full scorecard
 
 - **Feed** filters by boundaries or wickets. Toggle Hinglish or open a recap of the last 12 deliveries. A reconnect recap uses the missed deliveries available in the current game.
 - **Predict** uses one-based over numbers on screen and zero-based numbers in the API. The displayed timer estimates the next start. Extras, pauses and innings changes can move it. An exact range earns 10 points and a neighbouring range earns 3. The leaderboard spans games for the demo match. A run of 3 earns a streak, and 5 earns Oracle.
+- **Replay** lets you scrub through the current match or a recent game. Filter by boundaries or wickets, change playback speed, and bookmark moments. Select a saved moment to jump back to that ball. Playback is a snapshot. The live feed continues in the background. Saved moments and preferences are local to this browser profile.
+- **Matchups** compares a batter with each bowler they have faced. **Listen** reads highlights, over totals or every ball in English or Hindi when browser voices are available.
 - **Chat** requires a login to post. Shared SQLite timestamps limit a fan to 5 attempts per rolling 10 seconds. The admin log contains reasons, names and timestamps, without blocked message bodies.
-- **Ask** supports questions such as “Who is the top scorer?”, “How many boundaries in over 3?”, “What was the powerplay score?” and “What is the required rate?”. The default scope is the current innings. Ask for both innings for combined counts. Voice input depends on browser support and may require connectivity. The language selector controls dictation and read-aloud voices.
+- **Ask** supports questions such as “Who is the top scorer?”, “How many boundaries in over 3?”, “What was the powerplay score?” and “What is the required rate?”. The default scope is the current innings. Ask for both innings for combined counts. Voice input depends on browser support and may require connectivity. The language selector controls dictation and read-aloud voices. Try “स्कोर क्या है?” or “सबसे ज्यादा रन किसने बनाए?” for Hindi responses. Common questions also work offline against the saved scorecard. Other Hindi requests may use an English answer. Only recorded match facts are available.
 - **Match insights** contains runs by over, a cumulative worm, run rates and a run distribution ring. The win estimate uses the remaining deliveries, wickets and a smoothed first-innings projection or the chase requirement. It is illustrative, with no external odds.
 - **Share** opens the device share sheet for a PNG where supported, otherwise it downloads the image. Wicket notifications are opt-in from the bell. The browser may need HTTPS or localhost for notifications, installation, speech, sharing and service workers.
 
@@ -30,6 +34,7 @@ Copy `.env.example` to `.env` only when overriding defaults. The server validate
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | PORT | 3000 | One listener on 0.0.0.0, valid range 1–65535 |
+| TRUST_PROXY_HOPS | 0 | Number of trusted proxy hops. Compose uses 1 behind its private nginx upstream. Enable only if all requests traverse that exact number of trusted proxies and the edge overwrites client-supplied forwarding headers |
 | DB_PATH | ./data/krikbuzz.db | Local SQLite database in WAL mode |
 | BALL_INTERVAL_MS | 2500 | Startup delivery interval in milliseconds, 100–3000 |
 | ADMIN_EMAIL | admin@krikbuzz.live | Bootstrap account |
@@ -37,6 +42,7 @@ Copy `.env.example` to `.env` only when overriding defaults. The server validate
 | JWT_SECRET | Generated and stored in SQLite | HS256 secret, minimum 16 characters when supplied. Use a random value of at least 32 bytes and share it between replicas |
 | CORS_ORIGIN | Same-origin browser access | Comma-separated origins or * |
 | REDIS_URL | Empty | A redis:// or rediss:// URL selects distributed pub/sub and leader election |
+| REDIS_PREFIX | Empty | Shared key and channel prefix. Use a distinct value for each deployment sharing a Redis server |
 | GEMINI_API_KEY | Empty | Enables server-side Gemini features |
 | GEMINI_MODEL | gemini-2.5-flash | Model for optional generation |
 | VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY | Generated and stored in SQLite | Set both together for stable subscriptions across databases |
@@ -66,7 +72,7 @@ The admin pause state, last ball, break deadline and game survive restarts. A re
 
 - `shared/cricket.js` defines the squads, display labels, local commentary, over selection and bucket scoring.
 - `server/repository.js` owns SQL and immediate write transactions. Each ball, sequence bump, template line, due prediction scores and final highlights commit together. Only committed deliveries are published. `server/score.js` rebuilds strike, batters, bowlers, partnership and rates from ordered deliveries. Wides and no-balls do not advance the legal-ball count. Byes and leg-byes do not count against the bowler.
-- `server/pubsub.js` defines a small adapter contract. The default adapter delivers in-process. In Redis mode all instances subscribe to `match:demo`. A token issued using SET with NX and PX holds a seven-second lease, renewed every two seconds with an ownership check. A failed renewal stops simulation. The Compose sample uses a shared Docker volume on **one host** for the two SQLite connections.
+- `server/pubsub.js` defines a small adapter contract. The default adapter delivers in-process. In Redis mode all instances subscribe to `match:demo`. A token issued using SET with NX and PX holds a 1.8-second lease, renewed every 400 ms with an ownership check. The local leader stops producing balls on renewal failure or after 1.4 seconds without confirmation. A replacement uses the last persisted delivery timestamp to resume. The Compose sample uses a shared Docker volume on **one host** for the two SQLite connections.
 - `server/hub.js` reuses the same serialized live message for all matching sockets. It disconnects clients that exceed a 1 MiB send buffer. A protocol ping and pong detects dead peers every 20 seconds. The metrics endpoint reports connected clients, dispatched balls, deliveries, dropped connections, last and peak latency, and the 95th percentile over the latest 500 dispatches on this instance. Latency covers the ball timestamp before insertion through local fan-out. The load script measures receipt on each socket.
 - `client/public/sw.js` caches the app shell, hashed bundles and graphics. The last game snapshot and feed are in local storage. During an outage, the scorecard remains readable and writes require a connection. Once online, the client replays missed sequence numbers. The install option appears in supporting browsers when their installation criteria are met. A foreground toast is always available. Opt-in Web Push uses browser subscriptions and VAPID with a Notification API fallback while open.
 - `ARTWORK.md` records the original graphics and generation prompts. The two sprite sheets use CSS background positioning.
@@ -83,6 +89,9 @@ Routes return JSON. Send `Authorization: Bearer <token>` for user actions. Login
 | GET | /api/auth/me | Signed-in user |
 | GET | /api/matches, /api/matches/:id | Summary list or match with scoreboard |
 | GET | /api/matches/:id/balls?since=0 | Up to 5,000 ascending balls and hasMore. Advance since to the last returned seq |
+| GET | /api/matches/:id/games?before=20 | Up to 12 earlier games in descending order, excluding the cursor. Omit before to start at the latest archive |
+| GET | /api/matches/:id/games/:game | Ordered deliveries, scorecard and summaries for a recorded game |
+| GET | /api/matches/:id/poll?innings=1&over=0 | Anonymous counts for each prediction bucket in the selected over |
 | POST | /api/matches/:id/predictions | innings 1 or 2, over 0–19, bucket 0-5, 6-10 or 11+ as a string |
 | GET | /api/matches/:id/predictions | Caller’s latest 50 picks |
 | GET | /api/matches/:id/leaderboard | Top 50 and the caller if outside the top 50 |
@@ -90,11 +99,11 @@ Routes return JSON. Send `Authorization: Bearer <token>` for user actions. Login
 | POST | /api/matches/:id/ask | question of up to 240 characters |
 | POST | /api/matches/:id/reactions | emoji chosen from 🔥 🏏 😱 |
 | POST | /api/matches/:id/simulate | Admin action start, pause, reset or speed. For speed, value is an interval in ms |
-| GET | /api/admin | Admin metrics and moderation log |
+| GET | /api/admin | Admin metrics, model request and fallback counters, and moderation log |
 | GET | /api/push/key | Public VAPID key |
 | POST, DELETE | /api/push | Browser PushSubscription or endpoint to remove |
 
-Use `/ws?matchId=demo&since=0`. Public events include hello, ball, scoreboard, commentary, chat, leaderboard, reactions, over_start, wicket, innings_summary and ping. A client may send `{"type":"auth","token":"…"}` after opening the socket to receive private prediction_result messages. The token stays out of the URL. The server checks the role from the database for each protected HTTP operation.
+Use `/ws?matchId=demo&since=0`. Public events include hello, ball, scoreboard, commentary, chat, poll, leaderboard, reactions, over_start, wicket, innings_summary and ping. A client may send `{"type":"auth","token":"…"}` after opening the socket to receive private prediction_result messages. The token stays out of the URL. The server checks the role from the database for each protected HTTP operation.
 
 The first delivery of an over, even a wide, closes picks for that over. A transaction derives the game and next unstarted over under a write lock. A unique key prevents duplicate picks. A completed over or the last partial over of an innings scores only records with scored = 0. Clients retrieve history after reconnecting.
 
@@ -108,7 +117,7 @@ The browser remembers the last sequence in memory and local storage, ignores dup
 
 ### 2. How grounded answers work
 
-The server rejects common prompt-injection patterns and unsupported topics. A rule parser or schema-constrained Gemini call selects an allowed intent. Only application code chooses parameterized SQL. Ball totals, wickets and boundary counts are scoped to the current match and game, and aggregate queries stop at the snapshot sequence. Other answers use the scoreboard derived from those records. The model receives only the computed fact to rephrase at temperature zero. New or missing numbers and changes to known player names invalidate its answer. Unsupported requests receive “I can only answer from this match's recorded data.”
+The server rejects common prompt-injection patterns and unsupported topics. A rule parser or schema-constrained Gemini call selects an allowed intent. Only application code chooses parameterized SQL. Ball totals, wickets and boundary counts are scoped to the current match and game, and aggregate queries stop at the snapshot sequence. Other answers use the scoreboard derived from those records. The model receives only the computed fact to rephrase at temperature zero. The server checks quantities and names in order, then compares both sentences after normalizing a small set of equivalent phrases. An altered statistic, unit, name or added claim falls back to the original fact. The same fact builder in `shared/questions.js` handles offline queries against the cached deliveries instead of SQL. Unsupported requests receive “I can only answer from this match's recorded data.”
 
 Without a key, all features use local rules and templates. A failed or slow call also returns the deterministic version. Moderation gets two seconds, other jobs up to four. Commentary is available immediately and optional enrichment uses at most three concurrent jobs with 32 waiting. The moderator prompt and examples are in `server/prompts.js`. Local heuristics handle English, Hindi and Hinglish abuse, common disguises and repeated spam. They are a baseline and can miss subtle language. With Gemini enabled, the server sends the relevant chat text, question or cricket data to Gemini. Credentials remain server-side.
 
@@ -120,7 +129,7 @@ SQLite serializes writes. Move persistence and scoring transactions to Postgres,
 
 ## Test and deploy
 
-From the project root, run the suite with a separate temporary database. Start the app in one terminal and run the two socket checks from another. Use a synchronized clock on a remote load generator. The scripts wait through innings breaks and require the simulator to be running.
+From the project root, run the suite with a separate temporary database. Start the app in one terminal and run the two socket checks from another. Use a synchronized clock on a remote load generator. The load and reconnect scripts require the simulator to be running.
 
 ```sh
 npm test
@@ -131,6 +140,13 @@ npm run serve
 ```sh
 npm run loadtest
 npm run reconnect
+```
+
+Two further checks use isolated databases. The first runs an accelerated T20 through both innings and the start of the next game. The second requires REDIS_URL pointing to a test Redis server. It starts two local processes, distributes 50 sockets across them, validates ball and chat fan-out, stops the leader and checks takeover.
+
+```sh
+npm run test:traffic
+npm run test:redis
 ```
 
 For a single local container, use a persistent named volume. The runtime runs as the node user. Keep the admin credentials private and override the demo defaults before exposing the port beyond localhost.
