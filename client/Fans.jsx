@@ -1,0 +1,522 @@
+import React, { useEffect, useState, useRef } from 'react'
+import {
+  Trophy,
+  Target,
+  LockKeyhole,
+  Timer,
+  Check,
+  History,
+  MessageCircle,
+  Send,
+  Mic,
+  Volume2,
+  AudioLines,
+  Sparkles,
+  Languages,
+  ArrowRight,
+  Flame,
+  FastForward,
+} from 'lucide-react'
+import { nextOver, buckets, template, overLabel } from '../shared/cricket'
+import { Heading, Link, Chip, Resource, Modal } from './common'
+import { path, api, read, save } from './live'
+
+export function Predict({ m, picks, user, login, notify, history = false }) {
+  const s = m.scoreboard
+  const next = nextOver(s)
+  const old = picks.data?.find(
+    (p) => next && p.game === m.game && p.innings === next.innings && p.over === next.over,
+  )
+  const [choice, setChoice] = useState(''),
+    [busy, setBusy] = useState(false)
+  const [now, setNow] = useState(Date.now())
+  const left =
+    !s.currentOver.length || s.currentOver.filter((b) => b.legal).length === 6
+      ? 0
+      : 6 - (s.legalBalls % 6)
+  const end = m.resume_at || (s.lastSix.at(-1)?.ts || now) + (left + 1) * m.speed
+  const seconds = Math.max(0, Math.ceil((end - now) / 1000))
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 500)
+    return () => clearInterval(t)
+  }, [])
+  useEffect(() => setChoice(''), [m.game, next?.innings, next?.over])
+  async function submit() {
+    if (!choice) return notify('Choose a runs range first.')
+    if (!user) return login()
+    setBusy(true)
+    try {
+      const p = await api(path + '/predictions', { ...next, bucket: choice })
+      picks.setData((a) => [p, ...(a || []).filter((x) => x.id !== p.id)])
+      notify('Prediction locked for over ' + (p.over + 1))
+    } catch (e) {
+      notify(e.message)
+      picks.retry()
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <>
+      <section className="panel predict">
+        <Heading
+          icon={Target}
+          right={
+            next && (
+              <span className="timer">
+                <Timer size={15} />
+                {m.status === 'paused'
+                  ? 'Paused'
+                  : seconds >= 60
+                    ? '1m+'
+                    : '00:' + String(seconds).padStart(2, '0')}
+              </span>
+            )
+          }
+        >
+          Predict the next over
+        </Heading>
+        {next ? (
+          <>
+            <p>
+              How many runs in <strong>over {next.over + 1}</strong>
+              {next.innings !== s.innings ? ' of the chase' : ''}?
+            </p>
+            <div className="choices">
+              {buckets.map((x) => (
+                <button
+                  key={x}
+                  disabled={!!old || busy}
+                  aria-pressed={(old?.bucket || choice) === x}
+                  onClick={() => setChoice(x)}
+                >
+                  {x.replace('-', '–')}
+                  <small>runs</small>
+                </button>
+              ))}
+            </div>
+            <button className="primary w-full" disabled={!!old || busy} onClick={submit}>
+              {old ? (
+                <>
+                  <Check size={18} />
+                  Prediction locked
+                </>
+              ) : busy ? (
+                'Locking…'
+              ) : (
+                <>
+                  Lock prediction
+                  <LockKeyhole size={16} />
+                </>
+              )}
+            </button>
+          </>
+        ) : (
+          <p className="empty">Predictions reopen with the next game.</p>
+        )}
+        {history && (
+          <p className="note">
+            Earn 10 points for an exact pick or 3 for an adjacent range. The timer is an estimate. Picks
+            close on the first delivery.
+          </p>
+        )}
+      </section>
+      {history && (
+        <section className="panel">
+          <Heading icon={History}>Your predictions</Heading>
+          {!user ? (
+            <div className="empty">
+              <button className="secondary" onClick={login}>
+                Log in to see your picks
+              </button>
+            </div>
+          ) : (
+            <Resource state={picks}>
+              {(data) =>
+                data.length ? (
+                  <div className="picks">
+                    {data.map((p) => (
+                      <div key={p.id}>
+                        <div>
+                          <b>Over {p.over + 1}</b>
+                          <small>
+                            Match {p.game} · Innings {p.innings}
+                          </small>
+                        </div>
+                        <div>
+                          {p.bucket} runs
+                          <small>
+                            {p.scored
+                              ? 'Actual · ' + p.runs
+                              : p.game !== m.game || p.innings < s.innings
+                                ? 'Voided'
+                                : 'Pending'}
+                          </small>
+                        </div>
+                        <b>{p.scored ? '+' + p.points + ' pts' : '—'}</b>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="empty">Make your first prediction above.</div>
+                )
+              }
+            </Resource>
+          )}
+        </section>
+      )}
+    </>
+  )
+}
+
+export function Board({ state, user, mini }) {
+  return (
+    <section className="panel">
+      <Heading icon={Trophy} right={mini && <Link to="board">View all</Link>}>
+        Leaderboard
+      </Heading>
+      <Resource state={state}>
+        {(rows) =>
+          rows.length ? (
+            <div className="leaders">
+              {rows
+                .filter((r, i) => !mini || i < 5 || r.userId === user?.id)
+                .map((r) => (
+                  <div key={r.userId} className={user?.id === r.userId ? 'me' : ''}>
+                    <b className="rank">{r.rank}</b>
+                    <div className="flex-1 min-w-0">
+                      <div className="truncate font-semibold">
+                        {r.name}
+                        {r.userId === user?.id ? ' (you)' : ''}
+                      </div>
+                      <small>
+                        {r.correct}/{r.total} correct
+                        {r.streak >= 3 ? ' · ' + r.streak + ' in a row' : ''}
+                        {r.streak >= 5 ? ' · Oracle' : ''}
+                      </small>
+                    </div>
+                    {r.streak >= 3 && <Flame size={18} color="var(--orange)" />}
+                    <strong>{r.points} pts</strong>
+                  </div>
+                ))}
+            </div>
+          ) : (
+            <div className="empty">
+              <Trophy size={32} />
+              The first scored over will set the rankings.<Link to="predict">Make a prediction</Link>
+            </div>
+          )
+        }
+      </Resource>
+    </section>
+  )
+}
+export function Digest({ balls, count, close }) {
+  const list = balls.slice(-Math.max(1, count || 12))
+  const runs = list.reduce((n, b) => n + b.total_runs, 0),
+    w = list.filter((b) => b.wicket)
+  const top = Object.entries(
+    list.reduce((a, b) => ({ ...a, [b.batter]: (a[b.batter] || 0) + b.runs_bat }), {}),
+  ).sort((a, b) => b[1] - a[1])[0]
+  return (
+    <Modal title="Catch me up" close={close}>
+      {!list.length ? (
+        <p className="empty">Waiting for play to begin.</p>
+      ) : (
+        <ul className="lines">
+          <li>
+            {runs} runs and {w.length} wickets from the last {list.length} deliveries.
+          </li>
+          <li>
+            {top[0]} added {top[1]} runs in this spell.
+          </li>
+          <li>
+            {w.length
+              ? 'Last out was ' + w.at(-1).dismissed + ' at ' + overLabel(w.at(-1)) + '.'
+              : list.filter((b) => b.runs_bat >= 4).length +
+                ' boundaries, with all wickets intact in this spell.'}
+          </li>
+        </ul>
+      )}
+    </Modal>
+  )
+}
+export function Feed({ balls, mini, catchUp }) {
+  const [hi, setHi] = useState(read('hi', false)),
+    [filter, setFilter] = useState('All balls')
+  const rows = balls
+    .filter(
+      (b) =>
+        filter === 'All balls' ||
+        (filter === 'Wickets' && b.wicket) ||
+        (filter === 'Boundaries' && b.runs_bat >= 4),
+    )
+    .reverse()
+  return (
+    <section className="panel feed">
+      <Heading
+        icon={AudioLines}
+        right={
+          <button className="text-action" onClick={catchUp}>
+            <FastForward size={16} /> Catch me up
+          </button>
+        }
+      >
+        Ball by ball
+      </Heading>
+      {!mini && (
+        <div className="toolbar">
+          <select value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Filter feed">
+            {['All balls', 'Wickets', 'Boundaries'].map((v) => (
+              <option key={v}>{v}</option>
+            ))}
+          </select>
+          <button
+            className="secondary"
+            onClick={() => {
+              save('hi', !hi)
+              setHi(!hi)
+            }}
+          >
+            <Languages size={17} />
+            {hi ? 'Hinglish' : 'English'}
+          </button>
+        </div>
+      )}
+      <div aria-live="polite" aria-relevant="additions text">
+        {!rows.length ? (
+          <div className="empty">No deliveries to show yet.</div>
+        ) : (
+          rows.slice(0, mini ? 5 : 600).map((b, i) => (
+            <React.Fragment key={b.seq}>
+              {i > 0 && rows[i - 1].innings !== b.innings && <p className="divider">First innings</p>}
+              <div className="delivery">
+                <span className="over-num">{overLabel(b)}</span>
+                <Chip b={b} />
+                <div>
+                  <strong>
+                    {b.bowler} to {b.batter}
+                  </strong>
+                  {hi ? (
+                    <p>{template(b, true)}</p>
+                  ) : b.commentary ? (
+                    <p>{b.commentary}</p>
+                  ) : (
+                    <div className="skeleton mt-2" />
+                  )}
+                </div>
+              </div>
+            </React.Fragment>
+          ))
+        )}
+      </div>
+      {mini && (
+        <div className="center-link">
+          <Link to="feed">See all deliveries</Link>
+        </div>
+      )}
+    </section>
+  )
+}
+export function Chat({ state, user, login, notify, compact }) {
+  const [draft, setDraft] = useState(''),
+    [busy, setBusy] = useState(false)
+  const list = useRef()
+  useEffect(() => {
+    if (list.current) list.current.scrollTop = list.current.scrollHeight
+  }, [state.data?.at(-1)?.id])
+  async function submit(e) {
+    e.preventDefault()
+    if (!user) return login()
+    if (!draft.trim() || busy) return
+    setBusy(true)
+    try {
+      const msg = await api(path + '/chat', { text: draft })
+      state.setData((a) => (a?.some((m) => m.id === msg.id) ? a : [...(a || []), msg].slice(-100)))
+      setDraft('')
+    } catch (err) {
+      notify(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <section className={'panel chat ' + (compact ? 'compact' : '')}>
+      <Heading icon={MessageCircle} right={compact && <Link to="chat">Open chat</Link>}>
+        Fan chat
+      </Heading>
+      <Resource state={state}>
+        {(messages) => (
+          <div className="messages" ref={list}>
+            {messages.length ? (
+              messages.slice(compact ? -5 : -100).map((m) => (
+                <div className="message" key={m.id}>
+                  <span className="avatar">{m.name.slice(0, 1).toUpperCase()}</span>
+                  <div>
+                    <b>{m.name}</b>
+                    <time>
+                      {new Date(m.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                    </time>
+                    <p>{m.text}</p>
+                  </div>
+                </div>
+              ))
+            ) : (
+              <div className="empty">
+                <MessageCircle size={32} />
+                Start the conversation.
+              </div>
+            )}
+          </div>
+        )}
+      </Resource>
+      {user ? (
+        <form onSubmit={submit} className="composer">
+          <input
+            aria-label="Chat message"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder="Say something…"
+            maxLength={400}
+          />
+          <button className="primary" disabled={busy || !draft.trim()} aria-label="Send">
+            <Send size={18} />
+          </button>
+        </form>
+      ) : (
+        <div className="composer">
+          <button className="secondary w-full" onClick={login}>
+            Log in to chat
+          </button>
+        </div>
+      )}
+    </section>
+  )
+}
+const suggestions = [
+  'Who is the top scorer?',
+  'What’s the run rate?',
+  'How many sixes so far?',
+  'Who took the most wickets?',
+  'What was the powerplay score?',
+  'What’s the partnership?',
+]
+export function Ask({ notify }) {
+  const [question, setQuestion] = useState(''),
+    [log, setLog] = useState([]),
+    [busy, setBusy] = useState(false),
+    [lang, setLang] = useState('en-IN'),
+    [listening, setListening] = useState(false)
+  const recog = useRef()
+  useEffect(
+    () => () => {
+      recog.current?.abort()
+      window.speechSynthesis?.cancel()
+    },
+    [],
+  )
+  async function ask(q) {
+    if (busy || !q.trim()) return
+    setBusy(true)
+    setQuestion('')
+    try {
+      const { answer } = await api(path + '/ask', { question: q })
+      setLog((a) => [{ question: q, answer }, ...a.slice(0, 14)])
+    } catch (e) {
+      setQuestion(q)
+      notify(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  function voice() {
+    const Speech = window.SpeechRecognition || window.webkitSpeechRecognition
+    if (!Speech) return notify('Speech input is unavailable here. Type a question instead.')
+    if (listening) {
+      recog.current?.stop()
+      return
+    }
+    const r = (recog.current = new Speech())
+    r.lang = lang
+    r.onresult = (e) => setQuestion(e.results[0][0].transcript)
+    r.onerror = () => notify('Microphone unavailable. You can still type your question.')
+    r.onend = () => setListening(false)
+    try {
+      r.start()
+      setListening(true)
+    } catch {
+      setListening(false)
+      notify('Speech input is unavailable.')
+    }
+  }
+  function speak(text) {
+    if (!window.speechSynthesis) return notify('This browser does not support reading aloud.')
+    const u = new SpeechSynthesisUtterance(text)
+    u.lang = lang
+    speechSynthesis.cancel()
+    speechSynthesis.speak(u)
+  }
+  return (
+    <section className="panel ask">
+      <Heading
+        icon={Sparkles}
+        right={
+          <select value={lang} onChange={(e) => setLang(e.target.value)} aria-label="Voice language">
+            <option value="en-IN">English</option>
+            <option value="hi-IN">हिन्दी</option>
+          </select>
+        }
+      >
+        Ask the match
+      </Heading>
+      <p className="muted">Explore the numbers from this game, one question at a time.</p>
+      <form
+        className="composer"
+        onSubmit={(e) => {
+          e.preventDefault()
+          ask(question)
+        }}
+      >
+        <input
+          aria-label="Match question"
+          placeholder={listening ? 'Listening…' : 'Ask about this match…'}
+          value={question}
+          maxLength="240"
+          onChange={(e) => setQuestion(e.target.value)}
+        />
+        <button
+          type="button"
+          aria-label="Voice input"
+          className={'icon ' + (listening ? 'active' : '')}
+          onClick={voice}
+        >
+          <Mic size={19} />
+        </button>
+        <button aria-label="Ask" className="primary" disabled={busy || !question.trim()}>
+          <ArrowRight size={19} />
+        </button>
+      </form>
+      <div className="suggestions">
+        {suggestions.map((x) => (
+          <button key={x} className="secondary" onClick={() => ask(x)} disabled={busy}>
+            {x}
+          </button>
+        ))}
+      </div>
+      <div aria-live="polite">
+        {busy && <div className="skeleton my-4" />}
+        {log.map((l, i) => (
+          <div className="answer" key={i}>
+            <b>{l.question}</b>
+            <p>
+              {l.answer}
+              <button className="icon" onClick={() => speak(l.answer)} aria-label="Read answer">
+                <Volume2 size={19} />
+              </button>
+            </p>
+          </div>
+        ))}
+      </div>
+    </section>
+  )
+}

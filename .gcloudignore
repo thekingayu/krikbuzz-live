@@ -1,0 +1,9 @@
+.gcloudignore
+.git
+.env*
+node_modules
+data
+dist
+*.log
+*.db*
+coverage

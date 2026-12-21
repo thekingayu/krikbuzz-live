@@ -1,0 +1,69 @@
+import { log } from './config.js'
+export function simulator(repo, bus, ai, push) {
+  let stopped = false,
+    timer
+  const emit = (e) => bus.publish('demo', e)
+  function step(random) {
+    if (!bus.leads() || stopped) return
+    const result = repo.tick(random)
+    if (!result) return
+    const { b, match, overStart, results, summary, line } = result
+    if (overStart) emit({ type: 'over_start', game: b.game, innings: b.innings, over: b.over })
+    emit({ type: 'ball', ...b })
+    emit({ type: 'commentary', seq: b.seq, text: line })
+    emit({ type: 'scoreboard', match })
+    ai.enqueue(async () => {
+      const text = await ai.commentary(b)
+      if (stopped || !text) return
+      repo.comment('demo', b.seq, text)
+      emit({ type: 'commentary', seq: b.seq, text })
+    })
+    if (b.wicket) {
+      emit({ type: 'wicket', seq: b.seq, dismissed: b.dismissed, bowler: b.bowler })
+      setImmediate(() => {
+        if (!stopped) push(b)
+      })
+    }
+    if (results.length) {
+      for (const p of results) emit({ type: 'prediction_result', ...p })
+      emit({ type: 'leaderboard', rows: repo.leaderboard('demo') })
+    }
+    if (summary) {
+      const send = (highlights) =>
+        emit({ type: 'innings_summary', game: b.game, innings: b.innings, highlights })
+      send(summary)
+      ai.enqueue(async () => {
+        const final = await ai.summary(summary)
+        if (stopped || !final) return
+        repo.saveSummary(match, final)
+        send(final)
+      })
+    }
+    return result
+  }
+  function schedule() {
+    clearTimeout(timer)
+    if (stopped) return
+    const state = repo.match()
+    const delay =
+      state.resume_at && state.status === 'live'
+        ? Math.max(50, Math.min(3000, state.resume_at - Date.now()))
+        : state.speed
+    timer = setTimeout(() => {
+      try {
+        step()
+      } catch (e) {
+        log('simulator.error', { message: e.message })
+      }
+      schedule()
+    }, delay)
+  }
+  return {
+    step,
+    schedule,
+    stop() {
+      stopped = true
+      clearTimeout(timer)
+    },
+  }
+}

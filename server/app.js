@@ -1,0 +1,251 @@
+import express from 'express'
+import helmet from 'helmet'
+import cors from 'cors'
+import { createServer } from 'node:http'
+import { resolve } from 'node:path'
+import bcrypt from 'bcryptjs'
+import webpush from 'web-push'
+import { settings, log, validEmail } from './config.js'
+import { repository, fail } from './repository.js'
+import { auth, requireAuth, requireRole, limit } from './auth.js'
+import { createAI } from './ai.js'
+import { createHub } from './hub.js'
+import { simulator } from './simulator.js'
+import { InMemoryPubSub, RedisPubSub } from './pubsub.js'
+import { buckets } from '../shared/cricket.js'
+const clean = (x) => (typeof x === 'string' ? x.trim() : '')
+const integer = (n, min, max) => Number.isSafeInteger(n) && n >= min && n <= max
+export async function createApp(config = settings(), auto = true) {
+  const repo = repository(config),
+    ai = createAI(config)
+  const app = express(),
+    server = createServer(app)
+  const { authenticate, session, optional } = auth(
+    repo,
+    config.secret || repo.setting('jwt', config.randomSecret),
+  )
+  const hub = createHub(server, repo, authenticate, config.origins)
+  const bus = config.redis ? new RedisPubSub(config.redis) : new InMemoryPubSub()
+  await bus.open(hub.receive)
+  const vapid = config.vapid || repo.setting('vapid', () => webpush.generateVAPIDKeys())
+  const pushOptions = { vapidDetails: { subject: config.contact, ...vapid }, TTL: 45, timeout: 5000 }
+  let closed = false
+  function push(b) {
+    const payload = JSON.stringify({
+      text: b.dismissed + ' is out! Wicket for ' + b.bowler + '.',
+      seq: b.seq,
+    })
+    for (const s of repo.subscriptions()) {
+      webpush.sendNotification(s, payload, pushOptions).catch((e) => {
+        if (!closed && [404, 410].includes(e.statusCode)) repo.unsubscribe(s.endpoint)
+      })
+    }
+  }
+  const sim = simulator(repo, bus, ai, push)
+  if (auto) sim.schedule()
+  app.disable('x-powered-by')
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        directives: { 'connect-src': ["'self'", 'ws:', 'wss:'], 'upgrade-insecure-requests': null },
+      },
+      strictTransportSecurity: process.env.NODE_ENV === 'production',
+    }),
+  )
+  if (config.origins) app.use(cors({ origin: config.origins.includes('*') ? '*' : config.origins }))
+  app.use(express.json({ limit: '12kb' }))
+  app.use(
+    '/api',
+    (req, res, next) => {
+      res.set('Cache-Control', 'no-store')
+      next()
+    },
+    optional,
+  )
+  const metrics = () => ({ ...hub.metrics(), leader: bus.leads() })
+  app.get('/api/health', (req, res) => res.json({ status: 'ok' }))
+  app.get('/api/metrics', (req, res) => res.json(metrics()))
+  const loginLimit = limit(15, 60000)
+  for (const action of ['signup', 'login'])
+    app.post('/api/auth/' + action, loginLimit, async (req, res) => {
+      const { password, name } = req.body || {}
+      const email = clean(req.body?.email).toLowerCase()
+      if (
+        !validEmail(email) ||
+        typeof password !== 'string' ||
+        password.length < 8 ||
+        Buffer.byteLength(password) > 72
+      )
+        fail(400, 'Use a valid email and a password of 8–72 bytes')
+      if (action === 'signup') {
+        if (!clean(name) || name.trim().length > 40)
+          fail(400, 'Enter a display name up to 40 characters')
+        const hash = await bcrypt.hash(password, 10)
+        return res.status(201).json(session(repo.register(email, name.trim(), hash)))
+      }
+      const u = repo.account(email)
+      const ok = await bcrypt.compare(
+        password,
+        u?.password_hash || repo.account(config.adminEmail).password_hash,
+      )
+      if (!u || !ok) fail(401, 'Incorrect email or password')
+      res.json(session(repo.user(u.id)))
+    })
+  app.get('/api/auth/me', requireAuth, (req, res) => res.json(req.user))
+  const admin = [requireAuth, requireRole('admin')]
+  app.get('/api/admin', ...admin, (req, res) =>
+    res.json({ metrics: metrics(), moderation: repo.moderation() }),
+  )
+  app.get('/api/matches', (req, res) => {
+    const { id, teams, status, scoreboard: s, game, seq } = repo.snapshot()
+    const score = { runs: s.runs, wickets: s.wickets, overs: s.overs, innings: s.innings }
+    res.json([{ id, teams, status, game, seq, score, scoreboard: score }])
+  })
+  const router = express.Router({ mergeParams: true })
+  app.use(
+    '/api/matches/:id',
+    (req, res, next) => {
+      if (!repo.match(req.params.id)) fail(404, 'Match not found')
+      req.matchId = req.params.id
+      next()
+    },
+    router,
+  )
+  router.get('/', (req, res) => res.json(repo.snapshot(req.matchId)))
+  router.get('/balls', (req, res) => {
+    const since = Number(req.query.since ?? 0)
+    if (!integer(since, 0, Number.MAX_SAFE_INTEGER)) fail(400, 'Invalid sequence')
+    const rows = repo.history(req.matchId, since, 5001)
+    res.json({ balls: rows.slice(0, 5000), hasMore: rows.length > 5000 })
+  })
+  router.post('/predictions', requireAuth, (req, res) => {
+    const { innings, over, bucket } = req.body || {}
+    if (!integer(innings, 1, 2) || !integer(over, 0, 19) || !buckets.includes(bucket))
+      fail(400, 'Invalid innings, over or bucket')
+    res.status(201).json(repo.predict(req.matchId, req.user.id, { innings, over, bucket }))
+  })
+  router.get('/predictions', requireAuth, (req, res) => res.json(repo.mine(req.matchId, req.user.id)))
+  router.get('/leaderboard', (req, res) => res.json(repo.leaderboard(req.matchId, req.user?.id)))
+  router.get('/chat', (req, res) => {
+    const n = Number(req.query.limit ?? 50)
+    if (!integer(n, 1, 100)) fail(400, 'Choose a limit between 1 and 100')
+    res.json(repo.chat(req.matchId, n))
+  })
+  router.post('/chat', requireAuth, async (req, res) => {
+    const text = clean(req.body?.text)
+    if (!text || text.length > 400) fail(400, 'Messages must contain 1 to 400 characters')
+    const delay = repo.chatDelay(req.user.id)
+    if (delay) {
+      res.set('Retry-After', String(delay))
+      fail(429, 'Please wait before sending more messages.')
+    }
+    const verdict = await ai.moderate(text)
+    if (!verdict.allowed) {
+      repo.moderate(req.user.id, verdict.reason)
+      fail(422, 'Message blocked by moderation', { reason: verdict.reason })
+    }
+    const message = repo.sendChat(req.matchId, req.user, text)
+    bus.publish(req.matchId, { type: 'chat', ...message })
+    res.status(201).json(message)
+  })
+  router.post('/ask', limit(20, 60000), async (req, res) => {
+    const q = clean(req.body?.question)
+    if (!q || q.length > 240) fail(400, 'Ask a question up to 240 characters')
+    res.json({ answer: await ai.ask(repo, req.matchId, q) })
+  })
+  router.post('/simulate', ...admin, (req, res) => {
+    const { action, value } = req.body || {}
+    if (
+      !['start', 'pause', 'reset', 'speed'].includes(action) ||
+      (action === 'speed' && !integer(value, 100, 3000))
+    )
+      fail(400, 'Choose a valid action or interval (100–3000 ms)')
+    const match = repo.simulate(req.matchId, action, value)
+    bus.publish(req.matchId, { type: 'scoreboard', match })
+    if (auto) sim.schedule()
+    res.json(match)
+  })
+  const counts = new Map()
+  router.post('/reactions', limit(12, 10000), (req, res) => {
+    const emoji = req.body?.emoji
+    if (!['🔥', '🏏', '😱'].includes(emoji)) fail(400, 'Unknown reaction')
+    counts.set(emoji, (counts.get(emoji) || 0) + 1)
+    res.status(201).json({ emoji })
+  })
+  const reactions = setInterval(() => {
+    if (counts.size) bus.publish('demo', { type: 'reactions', counts: Object.fromEntries(counts) })
+    counts.clear()
+  }, 350)
+  app.get('/api/push/key', (req, res) => res.json({ key: vapid.publicKey }))
+  app.post('/api/push', limit(6, 60000), (req, res) => {
+    const { endpoint, keys } = req.body || {}
+    let u
+    try {
+      u = new URL(endpoint)
+    } catch {
+      fail(400, 'Invalid push subscription')
+    }
+    const supported =
+      /^(fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|web\.push\.apple\.com|[a-z0-9.-]+\.notify\.windows\.com)$/
+    if (
+      u.protocol !== 'https:' ||
+      u.port ||
+      !supported.test(u.hostname) ||
+      u.username ||
+      u.password ||
+      typeof keys?.auth !== 'string' ||
+      typeof keys?.p256dh !== 'string' ||
+      Buffer.from(keys.auth, 'base64url').length !== 16 ||
+      Buffer.from(keys.p256dh, 'base64url').length !== 65
+    )
+      fail(400, 'Unsupported push subscription')
+    repo.subscribe({ endpoint, keys })
+    res.status(201).json({ subscribed: true })
+  })
+  app.delete('/api/push', (req, res) => {
+    if (!clean(req.body?.endpoint)) fail(400, 'Missing endpoint')
+    repo.unsubscribe(req.body.endpoint)
+    res.json({ subscribed: false })
+  })
+  app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }))
+  app.use(
+    express.static(resolve('dist'), {
+      setHeaders: (res, path) => {
+        if (path.endsWith('sw.js')) res.set('Cache-Control', 'no-cache')
+      },
+    }),
+  )
+  app.get('/{*path}', (req, res) => res.sendFile(resolve('dist/index.html')))
+  app.use((err, req, res, next) => {
+    const status = err.status || 500
+    if (status >= 500) log('request.error', { message: err.message })
+    res
+      .status(status)
+      .json({
+        error:
+          status >= 500
+            ? 'Server error'
+            : err.type === 'entity.parse.failed'
+              ? 'Invalid JSON'
+              : err.message,
+        ...err.extra,
+      })
+  })
+  return {
+    server,
+    repo,
+    sim,
+    app,
+    metrics,
+    async close() {
+      if (closed) return
+      closed = true
+      clearInterval(reactions)
+      sim.stop()
+      hub.close()
+      if (server.listening) await new Promise((done) => server.close(done))
+      await bus.close()
+      repo.close()
+    },
+  }
+}

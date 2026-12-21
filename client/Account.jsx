@@ -1,0 +1,281 @@
+import React, { useState, useEffect } from 'react'
+import { LogOut, Download, Settings, Shield, Activity, Bell, Play, Pause, RotateCcw } from 'lucide-react'
+import { api, alerts, read, useResource, path } from './live'
+import { Heading, Modal, Resource } from './common'
+
+export function Login({ finish, close }) {
+  const [signup, setSignup] = useState(false),
+    [error, setError] = useState(''),
+    [busy, setBusy] = useState(false)
+  async function submit(e) {
+    e.preventDefault()
+    setBusy(true)
+    setError('')
+    try {
+      finish(
+        await api(
+          '/auth/' + (signup ? 'signup' : 'login'),
+          Object.fromEntries(new FormData(e.currentTarget)),
+        ),
+      )
+    } catch (e) {
+      setError(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Modal title={signup ? 'Create an account' : 'Log in to Krikbuzz'} close={close}>
+      <form className="auth" onSubmit={submit}>
+        <p className="muted">Join the chat, predict overs and climb the leaderboard.</p>
+        {signup && (
+          <label>
+            Display name
+            <input name="name" required maxLength={40} autoComplete="nickname" />
+          </label>
+        )}
+        <label>
+          Email address
+          <input type="email" name="email" autoComplete="email" required placeholder="you@example.com" />
+        </label>
+        <label>
+          Password
+          <input
+            type="password"
+            name="password"
+            required
+            minLength="8"
+            autoComplete={signup ? 'new-password' : 'current-password'}
+            placeholder="8 or more characters"
+          />
+        </label>
+        {error && (
+          <p className="error" role="alert">
+            {error}
+          </p>
+        )}
+        <button className="primary" disabled={busy}>
+          {busy ? 'Please wait…' : signup ? 'Create account' : 'Log in'}
+        </button>
+        <button
+          className="text-action justify-center"
+          type="button"
+          onClick={() => {
+            setError('')
+            setSignup(!signup)
+          }}
+        >
+          {signup ? 'Already a fan? Log in' : 'New here? Create an account'}
+        </button>
+      </form>
+    </Modal>
+  )
+}
+
+export function Preferences({ close, user, logout, notify, install }) {
+  const [enabled, setEnabled] = useState(read('alerts', false)),
+    [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  async function toggle() {
+    setBusy(true)
+    try {
+      const push = await alerts(!enabled)
+      setEnabled(!enabled)
+      setMessage(
+        enabled
+          ? 'Wicket alerts off'
+          : push
+            ? 'Wicket alerts on'
+            : 'Wicket alerts enabled while this tab is open',
+      )
+    } catch (e) {
+      setMessage(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Modal title={user ? 'Your account' : 'Match preferences'} close={close}>
+      <div className="settings">
+        {user && (
+          <section>
+            <b>{user.name}</b>
+            <p>{user.email}</p>
+          </section>
+        )}
+        <button onClick={toggle} disabled={busy} role="switch" aria-checked={enabled}>
+          <Bell size={19} />
+          Wicket notifications <span className="switch" />
+        </button>
+        {message && (
+          <p className="muted py-2" role="status">
+            {message}
+          </p>
+        )}
+        {install && (
+          <button
+            onClick={() => {
+              install.prompt()
+              close()
+            }}
+          >
+            <Download size={19} />
+            Install app
+          </button>
+        )}
+        {user?.role === 'admin' && (
+          <a href="#admin" onClick={close}>
+            <Shield size={19} /> Admin dashboard
+          </a>
+        )}
+        {user && (
+          <button onClick={logout}>
+            <LogOut size={19} />
+            Log out
+          </button>
+        )}
+      </div>
+    </Modal>
+  )
+}
+export function Admin({ m, notify }) {
+  const state = useResource('/admin')
+  const [speed, setSpeed] = useState(m.speed),
+    [confirm, setConfirm] = useState(false)
+  useEffect(() => {
+    const timer = setInterval(state.retry, 4000)
+    return () => clearInterval(timer)
+  }, [])
+  async function control(action, value) {
+    try {
+      await api(path + '/simulate', { action, value })
+      setConfirm(false)
+      state.retry()
+      notify('Simulator updated')
+    } catch (e) {
+      notify(e.message)
+    }
+  }
+  return (
+    <section className="panel admin">
+      <Heading icon={Settings}>Simulator controls</Heading>
+      <div className="flex flex-wrap gap-2 pb-4">
+        <button className="primary" onClick={() => control(m.status === 'paused' ? 'start' : 'pause')}>
+          {m.status === 'paused' ? (
+            <>
+              <Play size={16} />
+              Resume
+            </>
+          ) : (
+            <>
+              <Pause size={16} />
+              Pause
+            </>
+          )}
+        </button>
+        <button className="secondary" onClick={() => (confirm ? control('reset') : setConfirm(true))}>
+          <RotateCcw size={16} />
+          {confirm ? 'Confirm new game' : 'Reset'}
+        </button>
+        {confirm && (
+          <button className="secondary" onClick={() => setConfirm(false)}>
+            Cancel
+          </button>
+        )}
+      </div>
+      <label>
+        Ball interval · {speed} ms
+        <input
+          className="w-full"
+          type="range"
+          min="100"
+          max="3000"
+          step="100"
+          value={speed}
+          onChange={(e) => setSpeed(+e.target.value)}
+        />
+      </label>
+      <button className="secondary" onClick={() => control('speed', speed)}>
+        Apply interval
+      </button>
+      <Resource state={state}>
+        {({ metrics: k, moderation }) => (
+          <>
+            <Heading icon={Activity}>Server metrics</Heading>
+            <div className="grid grid-cols-2 gap-3 text-sm">
+              <span>{k.clients} connected</span>
+              <span>{k.balls} balls published</span>
+              <span>Latest · {k.lastLatencyMs} ms</span>
+              <span>95th percentile · {k.p95LatencyMs} ms</span>
+              <span>Peak · {k.maxLatencyMs} ms</span>
+              <span>{k.leader ? 'Leader' : 'Replica'}</span>
+            </div>
+            <Heading icon={Shield}>Moderation log</Heading>
+            {moderation.length ? (
+              moderation.map((v, i) => (
+                <p className="py-2" key={i}>
+                  {new Date(v.ts).toLocaleTimeString()} · {v.name} · {v.reason}
+                </p>
+              ))
+            ) : (
+              <p className="muted">No blocked messages.</p>
+            )}
+          </>
+        )}
+      </Resource>
+    </section>
+  )
+}
+export async function shareScore(m, notify) {
+  const canvas = document.createElement('canvas')
+  canvas.width = 1200
+  canvas.height = 630
+  const ctx = canvas.getContext('2d')
+  const image = async (src) => {
+    const img = new Image()
+    img.src = src
+    await img.decode()
+    return img
+  }
+  const [field, logos] = await Promise.all([image('/stadium.webp'), image('/teams.webp')])
+  ctx.drawImage(field, 0, 0, 1200, 630)
+  ctx.fillStyle = '#070d19a8'
+  ctx.fillRect(0, 0, 1200, 630)
+  ctx.fillStyle = '#bcfa52'
+  ctx.font = 'italic bold 40px Arial'
+  ctx.fillText('Krikbuzz Live', 60, 82)
+  ctx.fillStyle = 'white'
+  ctx.font = '30px Arial'
+  ctx.fillText('T20   /   Match ' + m.game, 905, 82)
+  const s = m.scoreboard
+  m.teams.forEach((t, i) => {
+    const a = i ? (s.innings === 2 ? s : null) : s.first || s
+    ctx.drawImage(logos, 360 * i, 0, 360, 360, 65, 145 + i * 160, 128, 128)
+    ctx.font = 'bold 42px Arial'
+    ctx.fillText(t, 215, 223 + i * 160)
+    ctx.font = 'bold 54px Arial'
+    ctx.fillText(a ? a.runs + '/' + a.wickets : 'Yet to bat', 795, 225 + i * 160)
+    if (a) {
+      ctx.font = '32px Arial'
+      ctx.fillText('(' + a.overs + ')', 1020, 225 + i * 160)
+    }
+  })
+  ctx.font = 'bold 32px Arial'
+  ctx.fillText(
+    s.result || 'Run rate ' + s.runRate.toFixed(2) + (s.target ? '    •    Target ' + s.target : ''),
+    65,
+    560,
+  )
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'))
+  const file = new File([blob], 'krikbuzz-score.png', { type: 'image/png' })
+  if (navigator.canShare?.({ files: [file] })) {
+    await navigator.share({ title: 'Krikbuzz Live', files: [file] })
+    return
+  }
+  const a = document.createElement('a')
+  a.download = file.name
+  a.href = URL.createObjectURL(blob)
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 6000)
+  notify('Scorecard saved as PNG')
+}

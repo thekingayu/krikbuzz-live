@@ -1,0 +1,279 @@
+import Database from 'better-sqlite3'
+import { mkdirSync, readFileSync } from 'node:fs'
+import { dirname } from 'node:path'
+import bcrypt from 'bcryptjs'
+import { teams, nextOver, points, template } from '../shared/cricket.js'
+import { scoreboard, delivery, highlights } from './score.js'
+
+export const fail = (status, message, extra = {}) => {
+  throw Object.assign(new Error(message), { status, extra })
+}
+export function repository(config) {
+  const path = config.dbPath
+  if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
+  const db = new Database(path)
+  db.pragma('busy_timeout = 5000')
+  db.pragma('journal_mode = WAL')
+  db.pragma('foreign_keys = ON')
+  db.exec(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'))
+  const run = (q, ...args) => db.prepare(q).run(...args)
+  const one = (q, ...args) => db.prepare(q).get(...args)
+  const all = (q, ...args) => db.prepare(q).all(...args)
+  const atomic = (fn) => db.transaction(fn).immediate
+  const setting = atomic((key, make) => {
+    const v = one('SELECT value FROM settings WHERE key=?', key)
+    if (v) return JSON.parse(v.value)
+    const data = make()
+    run('INSERT INTO settings VALUES(?,?)', key, JSON.stringify(data))
+    return data
+  })
+  const user = (id) => one('SELECT id,email,name,role FROM users WHERE id=?', id)
+  const account = (email) => one('SELECT * FROM users WHERE email=?', email)
+  const register = (email, name, hash, role = 'fan') => {
+    const inserted = run(
+      'INSERT OR IGNORE INTO users(email,name,password_hash,role) VALUES(?,?,?,?)',
+      email,
+      name,
+      hash,
+      role,
+    )
+    if (!inserted.changes) fail(409, 'Email is already registered')
+    return user(inserted.lastInsertRowid)
+  }
+  atomic(() => {
+    const admin = account(config.adminEmail)
+    if (!admin)
+      register(config.adminEmail, 'Match admin', bcrypt.hashSync(config.adminPassword, 10), 'admin')
+    else if (admin.role !== 'admin') throw Error('ADMIN_EMAIL already belongs to a fan')
+    else if (!bcrypt.compareSync(config.adminPassword, admin.password_hash))
+      run(
+        'UPDATE users SET password_hash=? WHERE id=?',
+        bcrypt.hashSync(config.adminPassword, 10),
+        admin.id,
+      )
+    run("INSERT OR IGNORE INTO matches(id,speed) VALUES('demo',?)", config.interval)
+    run("UPDATE matches SET speed=? WHERE id='demo'", config.interval)
+  })()
+  const match = (id = 'demo') => one('SELECT * FROM matches WHERE id=?', id)
+  const history = (id, since = 0, limit = 5000) =>
+    all(
+      'SELECT b.*, c.text AS commentary FROM balls b LEFT JOIN commentary c ON c.match_id=b.match_id AND b.seq=c.seq WHERE b.match_id=? AND b.seq>? ORDER BY b.seq LIMIT ?',
+      id,
+      since,
+      limit,
+    )
+  const gameBalls = (m) =>
+    all('SELECT * FROM balls WHERE match_id=? AND game=? ORDER BY seq', m.id, m.game)
+  const summaries = (m) =>
+    all(
+      'SELECT * FROM innings_summaries WHERE match_id=? AND game=? ORDER BY innings',
+      m.id,
+      m.game,
+    ).map((h) => ({ ...h, highlights: JSON.parse(h.highlights) }))
+  const snapshot = db.transaction((id = 'demo') => {
+    const m = match(id),
+      rows = gameBalls(m)
+    return {
+      ...m,
+      teams,
+      scoreboard: scoreboard(rows, m.innings),
+      summaries: summaries(m),
+      startSeq: rows[0]?.seq || m.seq + 1,
+    }
+  })
+  const predict = atomic((id, uid, { innings, over, bucket }) => {
+    const m = match(id),
+      s = scoreboard(gameBalls(m), m.innings),
+      next = nextOver(s)
+    if (!next || innings < next.innings || (innings === next.innings && over < next.over))
+      fail(409, 'locked')
+    if (innings !== next.innings || over !== next.over) fail(409, 'Only the next over is open')
+    const added = run(
+      'INSERT OR IGNORE INTO predictions(match_id,game,user_id,innings,"over",bucket) VALUES(?,?,?,?,?,?)',
+      id,
+      m.game,
+      uid,
+      innings,
+      over,
+      bucket,
+    )
+    if (!added.changes) fail(409, 'Already predicted this over')
+    return one('SELECT * FROM predictions WHERE id=?', added.lastInsertRowid)
+  })
+  const mine = (id, uid) =>
+    all('SELECT * FROM predictions WHERE match_id=? AND user_id=? ORDER BY id DESC LIMIT 50', id, uid)
+  function settle(m, b, runs) {
+    const picks = all(
+      'SELECT * FROM predictions WHERE match_id=? AND game=? AND innings=? AND "over"=? AND scored=0',
+      m.id,
+      m.game,
+      b.innings,
+      b.over,
+    )
+    return picks.map((p) => {
+      const score = points(p.bucket, runs)
+      run('UPDATE predictions SET scored=1,points=?,runs=? WHERE id=? AND scored=0', score, runs, p.id)
+      return { ...p, scored: 1, points: score, runs }
+    })
+  }
+  const leaderboard = (id, uid = 0) =>
+    all(
+      `
+ WITH attempts AS (
+ SELECT *,sum(CASE WHEN points<>10 THEN 1 ELSE 0 END)
+ OVER(PARTITION BY user_id ORDER BY id DESC) AS breaks
+ FROM predictions WHERE match_id=? AND scored=1
+ ), totals AS (
+ SELECT u.id userId,u.name,sum(p.points) points,count(*) total,sum(p.points=10) correct,sum(p.breaks=0) streak
+ FROM attempts p JOIN users u ON p.user_id=u.id GROUP BY p.user_id
+ ), ranked AS (
+ SELECT row_number() OVER(ORDER BY points DESC,correct DESC,userId) AS rank,* FROM totals
+ ) SELECT * FROM ranked WHERE rank<=50 OR userId=? ORDER BY rank`,
+      id,
+      uid,
+    )
+  const saveSummary = (m, h) =>
+    run(
+      'INSERT OR REPLACE INTO innings_summaries VALUES(?,?,?,?)',
+      m.id,
+      m.game,
+      m.innings,
+      JSON.stringify(h),
+    )
+  const comment = (id, seq, text) =>
+    run('INSERT OR REPLACE INTO commentary VALUES(?,?,?)', id, seq, text)
+  const add = db.prepare(
+    `INSERT INTO balls VALUES(@seq,@match_id,@game,@innings,@over,@ball_in_over,@legal,@batter,@bowler,@runs_bat,@extras,@extra_type,@wicket,@wicket_kind,@dismissed,@total_runs,@ts)`,
+  )
+  const tick = atomic((random = Math.random) => {
+    let m = match()
+    if (m.status === 'paused' || m.resume_at > Date.now()) return
+    if (m.resume_at) {
+      run(
+        'UPDATE matches SET game=game+?,innings=?,resume_at=0 WHERE id=?',
+        +(m.innings === 2),
+        3 - m.innings,
+        m.id,
+      )
+      m = match()
+    }
+    const rows = gameBalls(m),
+      before = scoreboard(rows, m.innings)
+    const b = delivery(m, before, random)
+    const overStart = !before.currentOver.some((x) => x.over === b.over)
+    add.run(b)
+    const s = scoreboard([...rows, b], m.innings)
+    const resume = s.finished ? Date.now() + (b.innings === 1 ? 8000 : 20000) : 0
+    run('UPDATE matches SET seq=?,resume_at=? WHERE id=?', b.seq, resume, m.id)
+    const results =
+      s.finished || (b.legal && b.ball_in_over === 6) ? settle(m, b, s.byOver[b.over].runs) : []
+    const summary = s.finished ? highlights(s) : null
+    if (summary) saveSummary(m, summary)
+    const line = template(b)
+    comment(m.id, b.seq, line)
+    return {
+      b,
+      overStart,
+      results,
+      summary,
+      line,
+      match: {
+        ...m,
+        seq: b.seq,
+        resume_at: resume,
+        scoreboard: s,
+        teams,
+        startSeq: rows[0]?.seq || b.seq,
+        summaries: summaries(m),
+      },
+    }
+  })
+  const simulate = atomic((id, action, value) => {
+    if (action === 'speed') run('UPDATE matches SET speed=? WHERE id=?', value, id)
+    else if (action === 'reset')
+      run("UPDATE matches SET game=game+1,innings=1,resume_at=0,status='live' WHERE id=?", id)
+    else run('UPDATE matches SET status=? WHERE id=?', action === 'pause' ? 'paused' : 'live', id)
+    return snapshot(id)
+  })
+  const chat = (id, limit) =>
+    all(
+      'SELECT c.id,c.text,c.ts,u.name,u.id userId FROM chat_messages c JOIN users u ON c.user_id=u.id WHERE c.match_id=? ORDER BY c.id DESC LIMIT ?',
+      id,
+      limit,
+    ).reverse()
+  // A shared sliding window covers both gateways, including simultaneous moderation requests.
+  const chatDelay = atomic((uid) => {
+    const now = Date.now()
+    run('DELETE FROM chat_attempts WHERE ts<=?', now - 10000)
+    const attempts = one('SELECT count(*) n,min(ts) oldest FROM chat_attempts WHERE user_id=?', uid)
+    if (attempts.n >= 5) return Math.ceil((attempts.oldest + 10000 - now) / 1000)
+    run('INSERT INTO chat_attempts VALUES(?,?)', uid, now)
+    return 0
+  })
+  function totals(m, innings, from = 0, to = 19) {
+    return one(
+      `SELECT count(*) deliveries,coalesce(sum(total_runs),0) runs,
+     coalesce(sum(wicket),0) wickets,coalesce(sum(legal),0) legal,
+     coalesce(sum(runs_bat=4),0) fours,coalesce(sum(runs_bat=6),0) sixes
+     FROM balls WHERE match_id=? AND game=? AND seq<=? AND (?=0 OR innings=?)
+     AND "over" BETWEEN ? AND ?`,
+      m.id,
+      m.game,
+      m.seq,
+      innings,
+      innings,
+      from,
+      to,
+    )
+  }
+  function sendChat(id, u, text) {
+    const ts = Date.now()
+    const { lastInsertRowid } = run(
+      'INSERT INTO chat_messages(match_id,user_id,text,ts) VALUES(?,?,?,?)',
+      id,
+      u.id,
+      text,
+      ts,
+    )
+    return { id: lastInsertRowid, name: u.name, userId: u.id, text, ts }
+  }
+  return {
+    user,
+    account,
+    register,
+    match,
+    history,
+    snapshot,
+    tick,
+    predict,
+    leaderboard,
+    mine,
+    simulate,
+    chat,
+    sendChat,
+    setting,
+    saveSummary,
+    comment,
+    chatDelay,
+    totals,
+    lastWicket: (m, innings) =>
+      one(
+        'SELECT * FROM balls WHERE match_id=? AND game=? AND seq<=? AND innings=? AND wicket=1 ORDER BY seq DESC LIMIT 1',
+        m.id,
+        m.game,
+        m.seq,
+        innings,
+      ),
+    moderate: (uid, reason) =>
+      run('INSERT INTO moderation(user_id,reason,ts) VALUES(?,?,?)', uid, reason, Date.now()),
+    moderation: () =>
+      all(
+        'SELECT m.ts,m.reason,u.name FROM moderation m JOIN users u ON u.id=m.user_id ORDER BY m.id DESC LIMIT 50',
+      ),
+    subscribe: (s) =>
+      run('INSERT OR REPLACE INTO subscriptions VALUES(?,?)', s.endpoint, JSON.stringify(s)),
+    unsubscribe: (url) => run('DELETE FROM subscriptions WHERE endpoint=?', url),
+    subscriptions: () => all('SELECT data FROM subscriptions').map((x) => JSON.parse(x.data)),
+    close: () => db.close(),
+  }
+}

@@ -1,0 +1,12 @@
+node_modules
+dist
+.git
+.env*
+coverage
+data
+*.log
+**/*.db*
+test
+scripts
+README.md
+ARTWORK.md
