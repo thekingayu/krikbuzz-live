@@ -19,11 +19,13 @@ import {
 } from 'lucide-react'
 import { nextOver, buckets, template, overLabel } from '../shared/cricket'
 import { Heading, Link, Chip, Resource, Modal } from './common'
+import { cachedAnswer } from '../shared/offline'
 import { path, api, read, save } from './live'
 
-export function Predict({ m, picks, user, login, notify, history = false }) {
+export function Predict({ m, picks, user, login, notify, history = false, crowd }) {
   const s = m.scoreboard
   const next = nextOver(s)
+  const votes = crowd?.rows.reduce((sum, v) => sum + v.votes, 0) || 0
   const old = picks.data?.find(
     (p) => next && p.game === m.game && p.innings === next.innings && p.over === next.over,
   )
@@ -113,6 +115,26 @@ export function Predict({ m, picks, user, login, notify, history = false }) {
           </>
         ) : (
           <p className="empty">Predictions reopen with the next game.</p>
+        )}
+        {votes > 0 && (
+          <div className="crowd">
+            <small>
+              Fan predictions · {votes} {votes === 1 ? 'vote' : 'votes'}
+            </small>
+            {buckets.map((x) => {
+              const count = crowd.rows.find((r) => r.bucket === x)?.votes || 0
+              const pct = Math.round((100 * count) / votes)
+              return (
+                <div key={x}>
+                  <span>{x}</span>
+                  <i>
+                    <b style={{ width: pct + '%' }} />
+                  </i>
+                  <span>{pct}%</span>
+                </div>
+              )
+            })}
+          </div>
         )}
         {history && (
           <p className="note">
@@ -241,7 +263,7 @@ export function Digest({ balls, count, close }) {
     </Modal>
   )
 }
-export function Feed({ balls, mini, catchUp }) {
+export function Feed({ balls, mini, catchUp, rail }) {
   const [hi, setHi] = useState(read('hi', false)),
     [filter, setFilter] = useState('All balls')
   const rows = balls
@@ -264,8 +286,9 @@ export function Feed({ balls, mini, catchUp }) {
       >
         Ball by ball
       </Heading>
+      {!mini && rail}
       {!mini && (
-        <div className="toolbar">
+        <div className="toolbar pt-3">
           <select value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Filter feed">
             {['All balls', 'Wickets', 'Boundaries'].map((v) => (
               <option key={v}>{v}</option>
@@ -401,11 +424,12 @@ const suggestions = [
   'What was the powerplay score?',
   'What’s the partnership?',
 ]
-export function Ask({ notify }) {
+export function Ask({ notify, match, balls, status }) {
+  const [autoRead, setAutoRead] = useState(read('autoRead', false))
   const [question, setQuestion] = useState(''),
     [log, setLog] = useState([]),
     [busy, setBusy] = useState(false),
-    [lang, setLang] = useState('en-IN'),
+    [lang, setLang] = useState(read('voice-language', 'en-IN')),
     [listening, setListening] = useState(false)
   const recog = useRef()
   useEffect(
@@ -420,8 +444,12 @@ export function Ask({ notify }) {
     setBusy(true)
     setQuestion('')
     try {
-      const { answer } = await api(path + '/ask', { question: q })
-      setLog((a) => [{ question: q, answer }, ...a.slice(0, 14)])
+      const offline = status !== 'live' && status !== 'connecting'
+      const answer = offline
+        ? cachedAnswer(match, balls, q, lang)
+        : (await api(path + '/ask', { question: q, lang })).answer
+      if (autoRead) speak(answer)
+      setLog((a) => [{ question: q, answer, offline }, ...a.slice(0, 14)])
     } catch (e) {
       setQuestion(q)
       notify(e.message)
@@ -461,7 +489,14 @@ export function Ask({ notify }) {
       <Heading
         icon={Sparkles}
         right={
-          <select value={lang} onChange={(e) => setLang(e.target.value)} aria-label="Voice language">
+          <select
+            value={lang}
+            onChange={(e) => {
+              setLang(e.target.value)
+              save('voice-language', e.target.value)
+            }}
+            aria-label="Voice language"
+          >
             <option value="en-IN">English</option>
             <option value="hi-IN">हिन्दी</option>
           </select>
@@ -496,8 +531,29 @@ export function Ask({ notify }) {
           <ArrowRight size={19} />
         </button>
       </form>
+      <label className="read-option">
+        <input
+          type="checkbox"
+          checked={autoRead}
+          onChange={(e) => {
+            setAutoRead(e.target.checked)
+            save('autoRead', e.target.checked)
+          }}
+        />{' '}
+        Read answers aloud
+      </label>
       <div className="suggestions">
-        {suggestions.map((x) => (
+        {(lang === 'hi-IN'
+          ? [
+              'स्कोर क्या है?',
+              'सबसे ज्यादा रन किसने बनाए?',
+              'कितने छक्के लगे?',
+              'रन रेट क्या है?',
+              'पावरप्ले का स्कोर?',
+              'साझेदारी कितनी है?',
+            ]
+          : suggestions
+        ).map((x) => (
           <button key={x} className="secondary" onClick={() => ask(x)} disabled={busy}>
             {x}
           </button>
@@ -508,6 +564,7 @@ export function Ask({ notify }) {
         {log.map((l, i) => (
           <div className="answer" key={i}>
             <b>{l.question}</b>
+            {l.offline && <small>From the last saved scorecard</small>}
             <p>
               {l.answer}
               <button className="icon" onClick={() => speak(l.answer)} aria-label="Read answer">

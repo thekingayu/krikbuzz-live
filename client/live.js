@@ -219,7 +219,13 @@ export async function alerts(enabled) {
       if (enabled) {
         if (!sub) {
           const { key } = await api('/push/key')
-          sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key })
+          sub = await reg.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: Uint8Array.from(
+              atob(key.replace(/-/g, '+').replace(/_/g, '/')),
+              (ch) => ch.charCodeAt(0),
+            ),
+          })
         }
         await api('/push', sub.toJSON())
         push = true

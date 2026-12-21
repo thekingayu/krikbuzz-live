@@ -1,3 +1,4 @@
+import { createNotifications } from './notifications.js'
 import express from 'express'
 import helmet from 'helmet'
 import cors from 'cors'
@@ -28,25 +29,16 @@ export async function createApp(config = settings(), auto = true) {
   const bus = config.redis ? new RedisPubSub(config.redis, config.redisPrefix) : new InMemoryPubSub()
   await bus.open(hub.receive)
   const vapid = config.vapid || repo.setting('vapid', () => webpush.generateVAPIDKeys())
-  const pushOptions = { vapidDetails: { subject: config.contact, ...vapid }, TTL: 45, timeout: 5000 }
   let closed = false
-  function push(b) {
-    const payload = JSON.stringify({
-      text: b.dismissed + ' is out! Wicket for ' + b.bowler + '.',
-      seq: b.seq,
-    })
-    for (const s of repo.subscriptions()) {
-      webpush.sendNotification(s, payload, pushOptions).catch((e) => {
-        if (!closed && [404, 410].includes(e.statusCode)) repo.unsubscribe(s.endpoint)
-      })
-    }
-  }
+  const notices = createNotifications(repo, vapid, config.contact)
+  const push = notices.wicket
   const sim = simulator(repo, bus, ai, push)
-  if (auto){
-    bus.onAcquired=()=>sim.schedule(repo.lastDelivery()||Date.now())
+  if (auto) {
+    bus.onAcquired = () => sim.schedule(repo.lastDelivery() || Date.now())
     sim.schedule()
   }
   app.disable('x-powered-by')
+  if (config.proxyHops) app.set('trust proxy', config.proxyHops)
   app.use(
     helmet({
       contentSecurityPolicy: {
@@ -97,7 +89,7 @@ export async function createApp(config = settings(), auto = true) {
   app.get('/api/auth/me', requireAuth, (req, res) => res.json(req.user))
   const admin = [requireAuth, requireRole('admin')]
   app.get('/api/admin', ...admin, (req, res) =>
-    res.json({ metrics: metrics(), moderation: repo.moderation() }),
+    res.json({ metrics: metrics(), ai: ai.stats(), moderation: repo.moderation() }),
   )
   app.get('/api/matches', (req, res) => {
     const { id, teams, status, scoreboard: s, game, seq } = repo.snapshot()
@@ -115,24 +107,24 @@ export async function createApp(config = settings(), auto = true) {
     router,
   )
   router.get('/', (req, res) => res.json(repo.snapshot(req.matchId)))
-  router.get('/games',(req,res)=>{
-    const current=repo.match(req.matchId).game
-    const before=Number(req.query.before??current)
-    if(!integer(before,1,current))fail(400,'Invalid game cursor')
-    res.json(repo.games(req.matchId,before))
+  router.get('/games', (req, res) => {
+    const current = repo.match(req.matchId).game
+    const before = Number(req.query.before ?? current)
+    if (!integer(before, 1, current)) fail(400, 'Invalid game cursor')
+    res.json(repo.games(req.matchId, before))
   })
-  router.get('/games/:game',(req,res)=>{
-    const game=Number(req.params.game)
-    if(!integer(game,1,Number.MAX_SAFE_INTEGER))fail(400,'Invalid game')
-    res.json(repo.replay(req.matchId,game))
+  router.get('/games/:game', (req, res) => {
+    const game = Number(req.params.game)
+    if (!integer(game, 1, Number.MAX_SAFE_INTEGER)) fail(400, 'Invalid game')
+    res.json(repo.replay(req.matchId, game))
   })
-  function poll(id,game,innings,over){
-    return {type:'poll',game,innings,over,rows:repo.votes(id,game,innings,over)}
+  function poll(id, game, innings, over) {
+    return { type: 'poll', game, innings, over, rows: repo.votes(id, game, innings, over) }
   }
-  router.get('/poll',(req,res)=>{
-    const {innings,over}=req.query
-    if(!integer(Number(innings),1,2)||!integer(Number(over),0,19))fail(400,'Invalid over')
-    res.json(poll(req.matchId,repo.match(req.matchId).game,Number(innings),Number(over)))
+  router.get('/poll', (req, res) => {
+    const { innings, over } = req.query
+    if (!integer(Number(innings), 1, 2) || !integer(Number(over), 0, 19)) fail(400, 'Invalid over')
+    res.json(poll(req.matchId, repo.match(req.matchId).game, Number(innings), Number(over)))
   })
   router.get('/balls', (req, res) => {
     const since = Number(req.query.since ?? 0)
@@ -144,8 +136,8 @@ export async function createApp(config = settings(), auto = true) {
     const { innings, over, bucket } = req.body || {}
     if (!integer(innings, 1, 2) || !integer(over, 0, 19) || !buckets.includes(bucket))
       fail(400, 'Invalid innings, over or bucket')
-    const pick=repo.predict(req.matchId,req.user.id,{innings,over,bucket})
-    bus.publish(req.matchId,poll(req.matchId,pick.game,innings,over))
+    const pick = repo.predict(req.matchId, req.user.id, { innings, over, bucket })
+    bus.publish(req.matchId, poll(req.matchId, pick.game, innings, over))
     res.status(201).json(pick)
   })
   router.get('/predictions', requireAuth, (req, res) => res.json(repo.mine(req.matchId, req.user.id)))
@@ -243,17 +235,15 @@ export async function createApp(config = settings(), auto = true) {
   app.use((err, req, res, next) => {
     const status = err.status || 500
     if (status >= 500) log('request.error', { message: err.message })
-    res
-      .status(status)
-      .json({
-        error:
-          status >= 500
-            ? 'Server error'
-            : err.type === 'entity.parse.failed'
-              ? 'Invalid JSON'
-              : err.message,
-        ...err.extra,
-      })
+    res.status(status).json({
+      error:
+        status >= 500
+          ? 'Server error'
+          : err.type === 'entity.parse.failed'
+            ? 'Invalid JSON'
+            : err.message,
+      ...err.extra,
+    })
   })
   return {
     server,
@@ -265,6 +255,7 @@ export async function createApp(config = settings(), auto = true) {
       if (closed) return
       closed = true
       clearInterval(reactions)
+      notices.close()
       sim.stop()
       hub.close()
       if (server.listening) await new Promise((done) => server.close(done))

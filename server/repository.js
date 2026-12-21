@@ -214,6 +214,9 @@ export function repository(config) {
     return one(
       `SELECT count(*) deliveries,coalesce(sum(total_runs),0) runs,
      coalesce(sum(wicket),0) wickets,coalesce(sum(legal),0) legal,
+     coalesce(sum(legal AND total_runs=0),0) dots,coalesce(sum(extras),0) extras,
+     coalesce(sum(extra_type='wide'),0) wides,coalesce(sum(extra_type='noball'),0) noBalls,
+     coalesce(sum(extra_type='bye'),0) byes,coalesce(sum(extra_type='legbye'),0) legByes,
      coalesce(sum(runs_bat=4),0) fours,coalesce(sum(runs_bat=6),0) sixes
      FROM balls WHERE match_id=? AND game=? AND seq<=? AND (?=0 OR innings=?)
      AND "over" BETWEEN ? AND ?`,
@@ -238,19 +241,42 @@ export function repository(config) {
     return { id: lastInsertRowid, name: u.name, userId: u.id, text, ts }
   }
   return {
-    lastDelivery:()=>one('SELECT ts FROM balls WHERE match_id=? ORDER BY seq DESC LIMIT 1','demo')?.ts,
-    games:(id,before)=>all(`SELECT game, min(seq) AS firstSeq, max(seq) AS lastSeq, max(ts) AS endedAt,
+    lastDelivery: () =>
+      one('SELECT ts FROM balls WHERE match_id=? ORDER BY seq DESC LIMIT 1', 'demo')?.ts,
+    games: (id, before) =>
+      all(
+        `SELECT game, min(seq) AS firstSeq, max(seq) AS lastSeq, max(ts) AS endedAt,
        sum(CASE WHEN innings=1 THEN total_runs ELSE 0 END) AS mumbai,
        sum(CASE WHEN innings=2 THEN total_runs ELSE 0 END) AS delhi,
        max(innings) AS innings
-       FROM balls WHERE match_id=? AND game<? GROUP BY game ORDER BY game DESC LIMIT 12`,id,before),
-    replay:(id,game)=>db.transaction(()=>{
-      const rows=all(`SELECT b.*,c.text commentary FROM balls b LEFT JOIN commentary c
-        ON c.match_id=b.match_id AND c.seq=b.seq WHERE b.match_id=? AND b.game=? ORDER BY b.seq`,id,game)
-      if(!rows.length)fail(404,'No deliveries in this game')
-      return {game,balls:rows,scoreboard:scoreboard(rows,rows.at(-1).innings),summaries:summaries({id,game})}
-    })(),
-    votes:(id,game,innings,over)=>all('SELECT bucket,count(*) votes FROM predictions WHERE match_id=? AND game=? AND innings=? AND "over"=? GROUP BY bucket',id,game,innings,over),
+       FROM balls WHERE match_id=? AND game<? GROUP BY game ORDER BY game DESC LIMIT 12`,
+        id,
+        before,
+      ),
+    replay: (id, game) =>
+      db.transaction(() => {
+        const rows = all(
+          `SELECT b.*,c.text commentary FROM balls b LEFT JOIN commentary c
+        ON c.match_id=b.match_id AND c.seq=b.seq WHERE b.match_id=? AND b.game=? ORDER BY b.seq`,
+          id,
+          game,
+        )
+        if (!rows.length) fail(404, 'No deliveries in this game')
+        return {
+          game,
+          balls: rows,
+          scoreboard: scoreboard(rows, rows.at(-1).innings),
+          summaries: summaries({ id, game }),
+        }
+      })(),
+    votes: (id, game, innings, over) =>
+      all(
+        'SELECT bucket,count(*) votes FROM predictions WHERE match_id=? AND game=? AND innings=? AND "over"=? GROUP BY bucket',
+        id,
+        game,
+        innings,
+        over,
+      ),
     user,
     account,
     register,

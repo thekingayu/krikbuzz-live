@@ -2,7 +2,9 @@ x-app: &app
   build: .
   environment:
     PORT: 3000
+    TRUST_PROXY_HOPS: 1
     REDIS_URL: redis://redis:6379
+    REDIS_PREFIX: ${REDIS_PREFIX:-}
     DB_PATH: /app/data/krikbuzz.db
     JWT_SECRET: ${JWT_SECRET:-}
     ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@krikbuzz.live}

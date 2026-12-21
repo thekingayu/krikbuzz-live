@@ -22,6 +22,7 @@ export function settings(env = process.env) {
     throw Error('Both VAPID keys are required together')
   return {
     port: int('PORT', 3000, 1, 65535),
+    proxyHops: int('TRUST_PROXY_HOPS', 0, 0, 10),
     interval: int('BALL_INTERVAL_MS', 2500, 100, 3000),
     dbPath: env.DB_PATH || './data/krikbuzz.db',
     adminEmail,
@@ -29,7 +30,7 @@ export function settings(env = process.env) {
     secret: env.JWT_SECRET,
     randomSecret: () => randomBytes(32).toString('hex'),
     redis: env.REDIS_URL,
-    redisPrefix:env.REDIS_PREFIX||'',
+    redisPrefix: env.REDIS_PREFIX || '',
     origins: env.CORS_ORIGIN?.split(',').map((x) => x.trim()),
     apiKey: env.GEMINI_API_KEY,
     model: env.GEMINI_MODEL || 'gemini-2.5-flash',

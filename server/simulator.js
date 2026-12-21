@@ -41,14 +41,14 @@ export function simulator(repo, bus, ai, push) {
     }
     return result
   }
-  function schedule(anchor=Date.now()) {
+  function schedule(anchor = Date.now()) {
     clearTimeout(timer)
     if (stopped) return
     const state = repo.match()
-    const deadline=state.resume_at && state.status==='live'?state.resume_at:anchor+state.speed
-    const delay=Math.max(1,Math.min(state.speed,deadline-Date.now()))
+    const deadline = state.resume_at && state.status === 'live' ? state.resume_at : anchor + state.speed
+    const delay = Math.max(1, Math.min(state.speed, deadline - Date.now()))
     timer = setTimeout(() => {
-      const started=Date.now()
+      const started = Date.now()
       try {
         step()
       } catch (e) {

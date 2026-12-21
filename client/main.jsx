@@ -21,7 +21,10 @@ import { Scorecard, Hero, Probability, Summary, Charts } from './Score'
 import { Board, Chat, Feed, Ask, Predict, Digest } from './Fans'
 import { Admin, Login, Preferences, shareScore } from './Account'
 import { Brand, Retry, Loading } from './common'
+import { Replay, Matchups, AudioOptions, ToolRail, useAudio } from './MatchTools'
+import { nextOver } from '../shared/cricket'
 import './styles.css'
+import './extras.css'
 
 const tabs = [
   ['Live', Radio],
@@ -47,12 +50,14 @@ function App() {
   const chat = useResource(path + '/chat'),
     board = useResource(path + '/leaderboard', user?.id),
     picks = useResource(user ? path + '/predictions' : null, user?.id)
+  const [pollEvent, setPollEvent] = useState(null)
   const notify = (text, action) => {
     clearTimeout(timeout.current)
     setToast({ text, action })
     timeout.current = setTimeout(() => setToast(null), action ? 7500 : 3400)
   }
   function onEvent(e) {
+    if (e.type === 'poll') setPollEvent(e)
     if (e.type === 'chat')
       chat.setData((a) => (a?.some((m) => m.id === e.id) ? a : [...(a || []), e].slice(-100)))
     if (e.type === 'leaderboard') {
@@ -101,6 +106,16 @@ function App() {
     }
   }
   const { match: m, balls, status, retry, identify } = useLive(onEvent)
+  const audio = useAudio(balls, status)
+  const next = m && nextOver(m.scoreboard)
+  const poll = useResource(
+    next ? path + '/poll?innings=' + next.innings + '&over=' + next.over : null,
+    m?.game + '-' + status,
+  )
+  const validPoll = (p) =>
+    next && p?.game === m?.game && p?.innings === next.innings && p?.over === next.over
+  const voteCount = (p) => p.rows.reduce((n, x) => n + x.votes, 0)
+  const crowd = [poll.data, pollEvent].filter(validPoll).sort((a, b) => voteCount(b) - voteCount(a))[0]
   function finish(data) {
     save('session', data)
     setSession(data)
@@ -150,6 +165,7 @@ function App() {
     <Predict
       m={m}
       picks={picks}
+      crowd={crowd}
       user={user}
       login={login}
       notify={notify}
@@ -160,10 +176,13 @@ function App() {
   const chatView = (
     <Chat state={chat} user={user} login={login} notify={notify} compact={page !== 'chat'} />
   )
-  const feed = <Feed balls={balls} mini={page !== 'feed'} catchUp={() => setDialog('digest')} />
+  const rail = <ToolRail open={setDialog} audio={audio.mode} />
+  const feed = (
+    <Feed rail={rail} balls={balls} mini={page !== 'feed'} catchUp={() => setDialog('digest')} />
+  )
   const stats = m && (
     <>
-      <Scorecard s={s} />
+      <Scorecard s={s} rail={rail} />
       <Summary rows={m.summaries} />
     </>
   )
@@ -223,7 +242,9 @@ function App() {
         {status !== 'live' && status !== 'connecting' && (
           <div className="banner" role="status">
             <WifiOff size={18} />
-            {status === 'offline' ? 'Offline, showing last known score' : 'Reconnecting…'}
+            {status === 'offline'
+              ? 'Offline, showing last known score'
+              : 'Reconnecting… Showing the last saved score.'}
             <button onClick={retry}>Retry</button>
           </div>
         )}
@@ -262,7 +283,7 @@ function App() {
                 {page === 'predict' && predict}
                 {page === 'ask' && (
                   <>
-                    <Ask notify={notify} />
+                    <Ask notify={notify} match={m} balls={balls} status={status} />
                     {graphs}
                   </>
                 )}
@@ -301,6 +322,15 @@ function App() {
           </>
         )}
       </main>
+      {dialog === 'replay' && m && <Replay m={m} balls={balls} close={close} />}
+      {dialog === 'duel' && <Matchups balls={balls} close={close} />}
+      {dialog === 'audio' && <AudioOptions audio={audio} close={close} />}
+      {audio.mode && !dialog && (
+        <button aria-label="Stop live audio" className="radio-stop" onClick={() => audio.start('')}>
+          <Radio size={16} />
+          Stop audio
+        </button>
+      )}
       {dialog === 'login' && <Login finish={finish} close={close} />}
       {dialog === 'settings' && (
         <Preferences

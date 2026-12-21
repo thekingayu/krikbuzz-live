@@ -97,7 +97,7 @@ export function scoreboard(balls, innings = 1) {
           : teams[0] + ' won by ' + (need - 1) + ' runs'
       : null
   return {
-    freeHit: rows.findLast(b=>b.extra_type!=='wide')?.extra_type==='noball',
+    freeHit: rows.findLast((b) => b.extra_type !== 'wide')?.extra_type === 'noball',
     innings,
     team: teams[innings - 1],
     runs,
@@ -177,7 +177,9 @@ export function highlights(s) {
   const bowl = [...s.bowlers].sort((a, b) => b.wickets - a.wickets || a.runs - b.runs)[0]
   return [
     s.team + ' finished on ' + s.runs + '/' + s.wickets + ' in ' + s.overs + ' overs.',
-    bat.runs?bat.name + ' led the scoring with ' + bat.runs + ' off ' + bat.balls + '.':'No batter scored off the bat.',
+    bat.runs
+      ? bat.name + ' led the scoring with ' + bat.runs + ' off ' + bat.balls + '.'
+      : 'No batter scored off the bat.',
     bowl.name + ' took ' + bowl.wickets + ' for ' + bowl.runs + ' in ' + bowl.overs + ' overs.',
   ]
 }

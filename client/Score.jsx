@@ -67,6 +67,7 @@ export function Hero({ match: m, status, notify, bursts, share }) {
         </div>
         <p className="situation">
           {!s.result && <Bat size={17} />}
+          {s.freeHit && !s.finished && <strong className="free-hit">Free hit</strong>}
           {s.result ||
             (s.target
               ? 'Delhi need ' + s.need + ' runs from ' + s.ballsLeft + ' balls'
@@ -178,7 +179,7 @@ function Table({ s, bowling, full }) {
     </table>
   )
 }
-export function Scorecard({ s }) {
+export function Scorecard({ s, rail }) {
   const [full, setFull] = useState(false)
   const pair = s.partnership
   const a = pair.byPlayer[s.striker] || 0,
@@ -203,6 +204,7 @@ export function Scorecard({ s }) {
           <i style={{ width: (a + b ? (a / (a + b)) * 100 : 50) + '%' }} />
         </span>
       </div>
+      {rail}
       {full && (
         <Modal title="Full scorecard" wide close={() => setFull(false)}>
           {[s.first, s].filter(Boolean).map((x) => (

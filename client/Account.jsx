@@ -76,6 +76,24 @@ export function Preferences({ close, user, logout, notify, install }) {
   const [enabled, setEnabled] = useState(read('alerts', false)),
     [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
+  async function sample() {
+    try {
+      if (window.Notification?.permission !== 'granted')
+        throw Error('Please enable notifications first.')
+      const title = 'Krikbuzz Live · Test alert',
+        opts = {
+          body: 'Wicket alerts are enabled on this device.',
+          icon: '/icon-192.png',
+          tag: 'krikbuzz-sample',
+        }
+      const worker = await navigator.serviceWorker?.getRegistration()
+      if (worker?.active) await worker.showNotification(title, opts)
+      else new Notification(title, opts)
+      setMessage('Test sent to this device. Check your notifications.')
+    } catch {
+      setMessage('Notifications are not available in this browser.')
+    }
+  }
   async function toggle() {
     setBusy(true)
     try {
@@ -107,6 +125,12 @@ export function Preferences({ close, user, logout, notify, install }) {
           <Bell size={19} />
           Wicket notifications <span className="switch" />
         </button>
+        {enabled && (
+          <button onClick={sample}>
+            <Bell size={18} />
+            Test on this device
+          </button>
+        )}
         {message && (
           <p className="muted py-2" role="status">
             {message}
@@ -199,7 +223,7 @@ export function Admin({ m, notify }) {
         Apply interval
       </button>
       <Resource state={state}>
-        {({ metrics: k, moderation }) => (
+        {({ metrics: k, moderation, ai }) => (
           <>
             <Heading icon={Activity}>Server metrics</Heading>
             <div className="grid grid-cols-2 gap-3 text-sm">
@@ -210,6 +234,32 @@ export function Admin({ m, notify }) {
               <span>Peak · {k.maxLatencyMs} ms</span>
               <span>{k.leader ? 'Leader' : 'Replica'}</span>
             </div>
+            {ai && (
+              <>
+                <Heading icon={Activity}>Match intelligence</Heading>
+                {ai.model ? (
+                  <>
+                    <p className="pb-3 text-sm">
+                      {ai.mode} · {ai.model}
+                    </p>
+                    <div className="grid grid-cols-2 gap-3 text-sm">
+                      <span>
+                        {ai.responses} of {ai.requested} replied
+                      </span>
+                      <span>{ai.failed} failed or timed out</span>
+                      <span>{ai.rejected} rejected by checks</span>
+                      <span>
+                        {ai.running} active · {ai.waiting} queued
+                      </span>
+                    </div>
+                  </>
+                ) : (
+                  <p className="text-sm">
+                    Local mode · Commentary, match stats and chat checks work without an API key.
+                  </p>
+                )}
+              </>
+            )}
             <Heading icon={Shield}>Moderation log</Heading>
             {moderation.length ? (
               moderation.map((v, i) => (
