@@ -32,8 +32,10 @@ export function settings(env = process.env) {
     redis: env.REDIS_URL,
     redisPrefix: env.REDIS_PREFIX || '',
     origins: env.CORS_ORIGIN?.split(',').map((x) => x.trim()),
+    aiCap: int('GEMINI_DAILY_CAP', 48, 0, 100000),
+    aiSpacing: int('GEMINI_COMMENTARY_SECONDS', 150, 0, 86400) * 1000,
     apiKey: env.GEMINI_API_KEY,
-    model: env.GEMINI_MODEL || 'gemini-2.5-flash',
+    model: env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
     vapid: env.VAPID_PUBLIC_KEY
       ? { publicKey: env.VAPID_PUBLIC_KEY, privateKey: env.VAPID_PRIVATE_KEY }
       : null,

@@ -57,7 +57,7 @@ export function repository(config) {
   const match = (id = 'demo') => one('SELECT * FROM matches WHERE id=?', id)
   const history = (id, since = 0, limit = 5000) =>
     all(
-      'SELECT b.*, c.text AS commentary FROM balls b LEFT JOIN commentary c ON c.match_id=b.match_id AND b.seq=c.seq WHERE b.match_id=? AND b.seq>? ORDER BY b.seq LIMIT ?',
+      'SELECT b.*, c.text AS commentary,EXISTS(SELECT 1 FROM model_commentary mc WHERE mc.match_id=b.match_id AND mc.seq=b.seq) AS generated FROM balls b LEFT JOIN commentary c ON c.match_id=b.match_id AND b.seq=c.seq WHERE b.match_id=? AND b.seq>? ORDER BY b.seq LIMIT ?',
       id,
       since,
       limit,
@@ -142,6 +142,10 @@ export function repository(config) {
     )
   const comment = (id, seq, text) =>
     run('INSERT OR REPLACE INTO commentary VALUES(?,?,?)', id, seq, text)
+  const modelComment = atomic((id, seq, text) => {
+    comment(id, seq, text)
+    run('INSERT OR IGNORE INTO model_commentary VALUES(?,?)', id, seq)
+  })
   const add = db.prepare(
     `INSERT INTO balls VALUES(@seq,@match_id,@game,@innings,@over,@ball_in_over,@legal,@batter,@bowler,@runs_bat,@extras,@extra_type,@wicket,@wicket_kind,@dismissed,@total_runs,@ts)`,
   )
@@ -229,6 +233,20 @@ export function repository(config) {
       to,
     )
   }
+  // Reserve calls before sending. The ledger is shared by replicas and survives restarts.
+  const reserveModel = atomic((kind, now, cap, spacing) => {
+    run('DELETE FROM model_usage WHERE ts<=?', now - 86400000)
+    const day = one(
+      'SELECT COUNT(*) n, SUM(ts>?) recent, MAX(CASE WHEN kind=? THEN ts END) last FROM model_usage',
+      now - 60000,
+      kind,
+    )
+    if (day.n >= cap || day.recent >= 6) return false
+    if ((kind === 'commentary' || kind === 'summary') && day.n >= Math.ceil(cap / 2)) return false
+    if (kind === 'commentary' && day.last != null && now - day.last < spacing) return false
+    run('INSERT INTO model_usage(kind,ts) VALUES (?,?)', kind, now)
+    return true
+  })
   function sendChat(id, u, text) {
     const ts = Date.now()
     const { lastInsertRowid } = run(
@@ -241,6 +259,16 @@ export function repository(config) {
     return { id: lastInsertRowid, name: u.name, userId: u.id, text, ts }
   }
   return {
+    reserveModel,
+    previousGame: (id, before, offset) =>
+      one(
+        'SELECT game FROM innings_summaries WHERE match_id=? AND innings=2 AND game<? ORDER BY game DESC LIMIT 1 OFFSET ?',
+        id,
+        before,
+        offset - 1,
+      )?.game,
+    recorded: (id, game) =>
+      !!one('SELECT 1 present FROM balls WHERE match_id=? AND game=? LIMIT 1', id, game),
     lastDelivery: () =>
       one('SELECT ts FROM balls WHERE match_id=? ORDER BY seq DESC LIMIT 1', 'demo')?.ts,
     games: (id, before) =>
@@ -248,8 +276,11 @@ export function repository(config) {
         `SELECT game, min(seq) AS firstSeq, max(seq) AS lastSeq, max(ts) AS endedAt,
        sum(CASE WHEN innings=1 THEN total_runs ELSE 0 END) AS mumbai,
        sum(CASE WHEN innings=2 THEN total_runs ELSE 0 END) AS delhi,
-       max(innings) AS innings
-       FROM balls WHERE match_id=? AND game<? GROUP BY game ORDER BY game DESC LIMIT 12`,
+       max(innings) AS innings, sum(runs_bat IN (4,6)) boundaries,
+       sum(CASE WHEN innings=1 THEN wicket ELSE 0 END) AS mumWickets,
+       sum(CASE WHEN innings=2 THEN wicket ELSE 0 END) AS delWickets,
+       EXISTS(SELECT 1 FROM innings_summaries s WHERE s.match_id=b.match_id AND s.game=b.game AND s.innings=2) AS completed
+       FROM balls b WHERE match_id=? AND game<? GROUP BY game ORDER BY game DESC LIMIT 12`,
         id,
         before,
       ),
@@ -263,7 +294,10 @@ export function repository(config) {
         )
         if (!rows.length) fail(404, 'No deliveries in this game')
         return {
+          id,
           game,
+          seq: rows.at(-1).seq,
+          innings: rows.at(-1).innings,
           balls: rows,
           scoreboard: scoreboard(rows, rows.at(-1).innings),
           summaries: summaries({ id, game }),
@@ -292,7 +326,7 @@ export function repository(config) {
     sendChat,
     setting,
     saveSummary,
-    comment,
+    comment: modelComment,
     chatDelay,
     totals,
     lastWicket: (m, innings) =>

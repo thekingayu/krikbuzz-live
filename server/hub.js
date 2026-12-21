@@ -155,6 +155,7 @@ export function createHub(server, repo, authenticate, origins) {
   return {
     receive,
     metrics,
+    hasViewers: () => wss.clients.size > 0,
     close() {
       clearInterval(heartbeat)
       for (const ws of wss.clients) ws.terminate()

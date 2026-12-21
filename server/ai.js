@@ -1,3 +1,4 @@
+import { matchScope, unavailable, historicalQuestion, withMatch } from '../shared/archive.js'
 import { safeFact as safe, safeCommentary, commentaryInput } from './grounding.js'
 import { GoogleGenAI } from '@google/genai'
 import { moderationPrompt, commentaryPrompt, factsPrompt, summaryPrompt } from './prompts.js'
@@ -39,6 +40,7 @@ export function localModerate(text) {
   )
     return { allowed: false, reason: 'Threat' }
   if (
+    /worthlesspieceof|youaretrash|youareworthless|youpieceofgarbage|patheticexcusefor/.test(compact) ||
     /fuck|bitch|asshole|bastard|bullshit|dickhead|motherf|nigg[ae]|faggot|cunt|whore|porn|nudes|sexchat|ch[uo]+t[iy]+a|chutiy|chutiye|chutiya|madarchod|maderchod|bhenchod|behnchod|behanchod|gaandu|madar?cho+d|bhencho+d|behencho+d|gand[uoo]|gaandu|harami|bhosd|randi|chodunga|fukyou/.test(
       compact,
     ) ||
@@ -50,15 +52,18 @@ export function localModerate(text) {
     return { allowed: false, reason: 'Abusive or explicit language' }
   return { allowed: true, reason: '' }
 }
-export function createAI(config, provider) {
+export function createAI(config, provider, reserve = () => true) {
   const client = provider ?? (config.apiKey ? new GoogleGenAI({ apiKey: config.apiKey }) : null)
-  let running = 0
+  let running = 0,
+    lastError = null
   const queue = []
-  const calls = { requested: 0, responses: 0, failed: 0, rejected: 0 }
+  let cooldown = 0
+  const calls = { skipped: 0, requested: 0, responses: 0, failed: 0, rejected: 0 }
   const stats = () => ({
     mode: client ? 'Gemini' : 'Local',
     model: client ? config.model : null,
     ...calls,
+    lastError,
     running,
     waiting: queue.length,
   })
@@ -80,6 +85,18 @@ export function createAI(config, provider) {
   }
   async function generate(prompt, data, schema, ms = 4000) {
     if (!client) return null
+    const kind =
+      prompt === commentaryPrompt
+        ? 'commentary'
+        : prompt === moderationPrompt
+          ? 'moderation'
+          : prompt === summaryPrompt
+            ? 'summary'
+            : 'ask'
+    if (Date.now() < cooldown || !reserve(kind)) {
+      calls.skipped++
+      return null
+    }
     calls.requested++
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), ms)
@@ -92,7 +109,12 @@ export function createAI(config, provider) {
             systemInstruction: prompt,
             temperature: 0,
             abortSignal: controller.signal,
-            httpOptions: { timeout: ms },
+            // Gemini requires a server deadline of at least 10s. The local abort above enforces 2s/4s.
+            httpOptions: { timeout: 15000, retryOptions: { attempts: 1 } },
+            ...(['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite'].includes(config.model)
+              ? { thinkingConfig: { thinkingLevel: 'MINIMAL' } }
+              : {}),
+            maxOutputTokens: 220,
             ...(schema ? { responseMimeType: 'application/json', responseSchema: schema } : {}),
           },
         }),
@@ -105,7 +127,15 @@ export function createAI(config, provider) {
       const value = schema ? JSON.parse(text) : text
       calls.responses++
       return value
-    } catch {
+    } catch (error) {
+      lastError = controller.signal.aborted
+        ? 'Timeout'
+        : Number.isInteger(error.status)
+          ? 'HTTP ' + error.status
+          : error instanceof SyntaxError
+            ? 'Invalid response'
+            : 'No response'
+      if (error.status === 429) cooldown = Date.now() + 60000
       calls.failed++
       return null
     } finally {
@@ -129,9 +159,21 @@ export function createAI(config, provider) {
       ? { allowed: false, reason: String(r.reason || 'Abuse').slice(0, 100) }
       : local
   }
-  async function ask(repo, id, question, lang = 'en-IN') {
-    const q = normalizeQuestion(question)
-    if (!q) return refusal
+  async function ask(repo, id, question, lang = 'en-IN', selected, onModel) {
+    const scope = matchScope(question, selected)
+    if (scope.invalid) return refusal
+    const basic = normalizeQuestion(scope.question)
+    if (!basic) return refusal
+    const snapshot = repo.snapshot(id)
+    const game = scope.offset
+      ? repo.previousGame(id, snapshot.game, scope.offset)
+      : (scope.game ?? snapshot.game)
+    const archived = game !== snapshot.game
+    if (!game || game > snapshot.game || (archived && !repo.recorded(id, game)))
+      return unavailable(scope)
+    const m = archived ? repo.replay(id, game) : snapshot
+    const q = historicalQuestion(basic, archived)
+    const label = (s) => (archived ? withMatch(s, m.game) : s)
     const start = Date.now()
     let { intent, name } = parse(q)
     if (intent === 'unknown' && client) {
@@ -148,17 +190,19 @@ export function createAI(config, provider) {
       if (intents.includes(pick?.intent)) intent = pick.intent
     }
     if (!allowedQuestion(intent, name, q)) return refusal
-    const m = repo.snapshot(id)
     const fact = getFact(intent, m, repo, q, name)
     if (!fact) return refusal
     if (lang === 'hi-IN' || /[\u0900-\u097f]/.test(question)) {
       const hi = hindiAnswer(intent, m, repo, q)
-      if (hi) return hi
+      if (hi) return label(hi)
     }
     const line = await generate(factsPrompt, { fact }, null, Math.max(1, 3990 - (Date.now() - start)))
-    if (safe(line, fact)) return line
+    if (safe(line, fact)) {
+      onModel?.()
+      return label(line)
+    }
     if (line) calls.rejected++
-    return fact
+    return label(fact)
   }
   return {
     ask,

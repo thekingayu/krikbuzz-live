@@ -16,7 +16,7 @@ export function simulator(repo, bus, ai, push) {
       const text = await ai.commentary(b)
       if (stopped || !text) return
       repo.comment('demo', b.seq, text)
-      emit({ type: 'commentary', seq: b.seq, text })
+      emit({ type: 'commentary', seq: b.seq, text, generated: true })
     })
     if (b.wicket) {
       emit({ type: 'wicket', seq: b.seq, dismissed: b.dismissed, bowler: b.bowler })

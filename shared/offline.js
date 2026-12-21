@@ -1,3 +1,4 @@
+import { matchScope, historicalQuestion, withMatch } from './archive.js'
 import { normalizeQuestion, parse, allowedQuestion, getFact, refusal, hindiAnswer } from './questions.js'
 
 // A read-only counterpart of the two repository queries used by the fact builder.
@@ -28,15 +29,27 @@ function localSource(saved) {
     },
   }
 }
-export function cachedAnswer(m, balls, question, lang) {
-  const q = normalizeQuestion(question)
-  if (!q) return refusal
+export function cachedAnswer(m, balls, question, lang, selected, archive = []) {
+  const scope = matchScope(question, selected)
+  if (scope.invalid) return refusal
+  const raw = normalizeQuestion(scope.question)
+  if (!raw) return refusal
+  const past = scope.offset || (scope.game && scope.game !== m.game)
+  if (past) {
+    const record = scope.offset
+      ? archive.find((g) => g.relative === scope.offset && g.forGame === m.game)
+      : archive.find((g) => g.game === scope.game)
+    if (!record) return 'This match is not saved offline. Reconnect to search the archive.'
+    m = record
+    balls = m.balls
+  }
+  const q = historicalQuestion(raw, past)
   const { intent, name } = parse(q)
   if (!allowedQuestion(intent, name, q)) return refusal
   const repo = localSource(balls)
   const fact = getFact(intent, m, repo, q, name)
   if (!fact) return refusal
-  return lang === 'hi-IN' || /[\u0900-\u097f]/.test(question)
-    ? hindiAnswer(intent, m, repo, q) || fact
-    : fact
+  const final =
+    lang === 'hi-IN' || /[\u0900-\u097f]/.test(question) ? hindiAnswer(intent, m, repo, q) || fact : fact
+  return past ? withMatch(final, m.game) : final
 }

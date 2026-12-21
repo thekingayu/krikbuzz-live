@@ -7,6 +7,7 @@
     "node": ">=20"
   },
   "scripts": {
+    "test:gemini": "node scripts/gemini.js",
     "test:redis": "node scripts/cluster.js",
     "test:traffic": "node scripts/traffic.js",
     "build": "vite build",

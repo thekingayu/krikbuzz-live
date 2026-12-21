@@ -17,8 +17,7 @@ import { buckets } from '../shared/cricket.js'
 const clean = (x) => (typeof x === 'string' ? x.trim() : '')
 const integer = (n, min, max) => Number.isSafeInteger(n) && n >= min && n <= max
 export async function createApp(config = settings(), auto = true) {
-  const repo = repository(config),
-    ai = createAI(config)
+  const repo = repository(config)
   const app = express(),
     server = createServer(app)
   const { authenticate, session, optional } = auth(
@@ -26,6 +25,11 @@ export async function createApp(config = settings(), auto = true) {
     config.secret || repo.setting('jwt', config.randomSecret),
   )
   const hub = createHub(server, repo, authenticate, config.origins)
+  const ai = createAI(config, undefined, (kind) => {
+    if (auto && ['commentary', 'summary'].includes(kind) && !hub.hasViewers() && !config.redis)
+      return false
+    return repo.reserveModel(kind, Date.now(), config.aiCap, config.aiSpacing)
+  })
   const bus = config.redis ? new RedisPubSub(config.redis, config.redisPrefix) : new InMemoryPubSub()
   await bus.open(hub.receive)
   const vapid = config.vapid || repo.setting('vapid', () => webpush.generateVAPIDKeys())
@@ -113,6 +117,14 @@ export async function createApp(config = settings(), auto = true) {
     if (!integer(before, 1, current)) fail(400, 'Invalid game cursor')
     res.json(repo.games(req.matchId, before))
   })
+  router.get('/recent', (req, res) => {
+    const id = req.matchId,
+      forGame = repo.match(id).game
+    const games = [1, 2]
+      .map((relative) => ({ relative, game: repo.previousGame(id, forGame, relative) }))
+      .filter((x) => x.game)
+    res.json(games.map(({ game, relative }) => ({ ...repo.replay(id, game), relative, forGame })))
+  })
   router.get('/games/:game', (req, res) => {
     const game = Number(req.params.game)
     if (!integer(game, 1, Number.MAX_SAFE_INTEGER)) fail(400, 'Invalid game')
@@ -167,7 +179,13 @@ export async function createApp(config = settings(), auto = true) {
   router.post('/ask', limit(20, 60000), async (req, res) => {
     const q = clean(req.body?.question)
     if (!q || q.length > 240) fail(400, 'Ask a question up to 240 characters')
-    res.json({ answer: await ai.ask(repo, req.matchId, q, req.body.lang) })
+    const selected = req.body.game
+    if (selected !== undefined && !integer(selected, 1, Number.MAX_SAFE_INTEGER))
+      fail(400, 'Choose a valid match number')
+    const answer = await ai.ask(repo, req.matchId, q, req.body.lang, selected, () =>
+      res.set('X-Answer-Source', 'Gemini'),
+    )
+    res.json({ answer })
   })
   router.post('/simulate', ...admin, (req, res) => {
     const { action, value } = req.body || {}
@@ -226,6 +244,7 @@ export async function createApp(config = settings(), auto = true) {
   app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }))
   app.use(
     express.static(resolve('dist'), {
+      extensions: ['html'],
       setHeaders: (res, path) => {
         if (path.endsWith('sw.js')) res.set('Cache-Control', 'no-cache')
       },
@@ -249,6 +268,7 @@ export async function createApp(config = settings(), auto = true) {
     server,
     repo,
     sim,
+    ai,
     app,
     metrics,
     async close() {

@@ -171,6 +171,20 @@ export function getFact(intent, m, repo, q, name) {
         : 'No ' + key + ' have been hit yet.'
     }
     case 'current_score':
+      if (both && s.first && s.result)
+        return (
+          'Mumbai ' +
+          s.first.runs +
+          '/' +
+          s.first.wickets +
+          ', Delhi ' +
+          s.runs +
+          '/' +
+          s.wickets +
+          '. ' +
+          s.result +
+          '.'
+        )
       return label + ' are ' + scope.runs + '/' + scope.wickets + ' after ' + scope.overs + ' overs.'
     case 'run_rate':
       return label + ' are scoring at ' + scope.runRate.toFixed(2) + ' runs per over.'
@@ -191,9 +205,20 @@ export function getFact(intent, m, repo, q, name) {
         ? 'The target will be set at the end of the first innings.'
         : 'The target is ' + s.target + '. Delhi need ' + s.need + ' more runs.'
     case 'top_scorer': {
-      const p = table.flatMap((x) => x.batters).sort(byRuns)[0]
+      const ranked = table.flatMap((x) => x.batters).sort(byRuns)
+      const p = ranked[0]
+      const leaders = ranked.filter((a) => a.runs === p?.runs)
+      if (p?.runs && leaders.length > 1)
+        return (
+          leaders.map((a) => a.name).join(', ') + ' share the top score with ' + p.runs + ' runs each.'
+        )
       return p?.runs
-        ? p.name + ' is the top scorer with ' + p.runs + ' runs off ' + p.balls + ' balls.'
+        ? p.name +
+            ' is the top scorer with ' +
+            p.runs +
+            ' runs off ' +
+            p.balls +
+            (p.balls === 1 ? ' ball.' : ' balls.')
         : 'No batter has scored yet.'
     }
     case 'top_wicket_taker': {
@@ -329,6 +354,7 @@ export function hindiAnswer(intent, m, repo, q) {
   if (q.includes('delhi') && s.innings !== 2) return
   const team = s.innings === 1 ? 'मुंबई' : 'दिल्ली'
   const runs = team + ' का स्कोर ' + s.runs + ' रन और ' + s.wickets + ' विकेट है।'
+  if (intent === 'current_score' && s.result && all) return
   if (intent === 'current_score')
     return runs + ' ' + Math.floor(s.legalBalls / 6) + ' ओवर और ' + (s.legalBalls % 6) + ' गेंदें हो चुकी हैं।'
   if (intent === 'top_scorer' || intent === 'top_wicket_taker') {
