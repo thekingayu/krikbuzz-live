@@ -118,6 +118,10 @@ Run these from the repository root. The latency results below are from local run
 
 **What breaks first at 100,000 fans?** A single gateway must visit every socket. Outbound bandwidth, event-loop delay, file descriptors and reconnect reads are the first things to measure. SQLite also serializes writes. [See the scaling plan](architecture.md#at-100000-fans).
 
+## Contributors
+
+<a href="https://github.com/thekingayu"><img src="https://avatars.githubusercontent.com/u/80998280?s=96&amp;v=4" width="48" height="48" align="middle" alt="@thekingayu"></a> &nbsp; [**@thekingayu**](https://github.com/thekingayu) · [View contributions](https://github.com/thekingayu/krikbuzz-live/commits/main/?author=thekingayu)
+
 ---
 
 [Judging guide](EVALUATION.md) · [System design](architecture.md) · [API, configuration and deployment](docs/reference.md) · [Source tests](test/)
