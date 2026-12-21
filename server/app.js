@@ -25,7 +25,7 @@ export async function createApp(config = settings(), auto = true) {
     config.secret || repo.setting('jwt', config.randomSecret),
   )
   const hub = createHub(server, repo, authenticate, config.origins)
-  const bus = config.redis ? new RedisPubSub(config.redis) : new InMemoryPubSub()
+  const bus = config.redis ? new RedisPubSub(config.redis, config.redisPrefix) : new InMemoryPubSub()
   await bus.open(hub.receive)
   const vapid = config.vapid || repo.setting('vapid', () => webpush.generateVAPIDKeys())
   const pushOptions = { vapidDetails: { subject: config.contact, ...vapid }, TTL: 45, timeout: 5000 }
@@ -42,7 +42,10 @@ export async function createApp(config = settings(), auto = true) {
     }
   }
   const sim = simulator(repo, bus, ai, push)
-  if (auto) sim.schedule()
+  if (auto){
+    bus.onAcquired=()=>sim.schedule(repo.lastDelivery()||Date.now())
+    sim.schedule()
+  }
   app.disable('x-powered-by')
   app.use(
     helmet({
@@ -112,6 +115,25 @@ export async function createApp(config = settings(), auto = true) {
     router,
   )
   router.get('/', (req, res) => res.json(repo.snapshot(req.matchId)))
+  router.get('/games',(req,res)=>{
+    const current=repo.match(req.matchId).game
+    const before=Number(req.query.before??current)
+    if(!integer(before,1,current))fail(400,'Invalid game cursor')
+    res.json(repo.games(req.matchId,before))
+  })
+  router.get('/games/:game',(req,res)=>{
+    const game=Number(req.params.game)
+    if(!integer(game,1,Number.MAX_SAFE_INTEGER))fail(400,'Invalid game')
+    res.json(repo.replay(req.matchId,game))
+  })
+  function poll(id,game,innings,over){
+    return {type:'poll',game,innings,over,rows:repo.votes(id,game,innings,over)}
+  }
+  router.get('/poll',(req,res)=>{
+    const {innings,over}=req.query
+    if(!integer(Number(innings),1,2)||!integer(Number(over),0,19))fail(400,'Invalid over')
+    res.json(poll(req.matchId,repo.match(req.matchId).game,Number(innings),Number(over)))
+  })
   router.get('/balls', (req, res) => {
     const since = Number(req.query.since ?? 0)
     if (!integer(since, 0, Number.MAX_SAFE_INTEGER)) fail(400, 'Invalid sequence')
@@ -122,7 +144,9 @@ export async function createApp(config = settings(), auto = true) {
     const { innings, over, bucket } = req.body || {}
     if (!integer(innings, 1, 2) || !integer(over, 0, 19) || !buckets.includes(bucket))
       fail(400, 'Invalid innings, over or bucket')
-    res.status(201).json(repo.predict(req.matchId, req.user.id, { innings, over, bucket }))
+    const pick=repo.predict(req.matchId,req.user.id,{innings,over,bucket})
+    bus.publish(req.matchId,poll(req.matchId,pick.game,innings,over))
+    res.status(201).json(pick)
   })
   router.get('/predictions', requireAuth, (req, res) => res.json(repo.mine(req.matchId, req.user.id)))
   router.get('/leaderboard', (req, res) => res.json(repo.leaderboard(req.matchId, req.user?.id)))
@@ -151,7 +175,7 @@ export async function createApp(config = settings(), auto = true) {
   router.post('/ask', limit(20, 60000), async (req, res) => {
     const q = clean(req.body?.question)
     if (!q || q.length > 240) fail(400, 'Ask a question up to 240 characters')
-    res.json({ answer: await ai.ask(repo, req.matchId, q) })
+    res.json({ answer: await ai.ask(repo, req.matchId, q, req.body.lang) })
   })
   router.post('/simulate', ...admin, (req, res) => {
     const { action, value } = req.body || {}

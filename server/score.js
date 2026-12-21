@@ -97,6 +97,7 @@ export function scoreboard(balls, innings = 1) {
           : teams[0] + ' won by ' + (need - 1) + ' runs'
       : null
   return {
+    freeHit: rows.findLast(b=>b.extra_type!=='wide')?.extra_type==='noball',
     innings,
     team: teams[innings - 1],
     runs,
@@ -133,7 +134,8 @@ export function delivery(match, s, random = Math.random) {
     extra_type =
       x < 0.035 ? 'wide' : x < 0.048 ? 'noball' : x < 0.06 ? 'bye' : x < 0.079 ? 'legbye' : null
   const legal = !['wide', 'noball'].includes(extra_type)
-  const wicket = !extra_type && x < 0.131
+  // A wide or another no-ball carries the free hit forward.
+  const wicket = !s.freeHit && !extra_type && x < 0.131
   const y = random()
   const runs_bat =
     wicket || (extra_type && extra_type !== 'noball')
@@ -175,7 +177,7 @@ export function highlights(s) {
   const bowl = [...s.bowlers].sort((a, b) => b.wickets - a.wickets || a.runs - b.runs)[0]
   return [
     s.team + ' finished on ' + s.runs + '/' + s.wickets + ' in ' + s.overs + ' overs.',
-    bat.name + ' led the scoring with ' + bat.runs + ' off ' + bat.balls + '.',
+    bat.runs?bat.name + ' led the scoring with ' + bat.runs + ' off ' + bat.balls + '.':'No batter scored off the bat.',
     bowl.name + ' took ' + bowl.wickets + ' for ' + bowl.runs + ' in ' + bowl.overs + ' overs.',
   ]
 }

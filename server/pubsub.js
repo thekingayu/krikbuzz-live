@@ -16,7 +16,8 @@ export class InMemoryPubSub {
   async close() {}
 }
 export class RedisPubSub {
-  constructor(url) {
+  constructor(url, prefix='') {
+    this.prefix=prefix
     this.pub = new Redis(url, { maxRetriesPerRequest: 1, enableOfflineQueue: false })
     this.sub = this.pub.duplicate({ enableOfflineQueue: true })
     this.token = randomUUID()
@@ -28,25 +29,31 @@ export class RedisPubSub {
       })
   }
   async open(fn) {
-    this.sub.on('message', (channel, raw) => fn(channel.slice(6), raw, JSON.parse(raw)))
-    await this.sub.subscribe('match:demo')
+    this.sub.on('message', (channel, raw) => fn(channel.slice(this.prefix.length+6), raw, JSON.parse(raw)))
+    await this.sub.subscribe(this.prefix+'match:demo')
     await this.renew()
-    this.timer = setInterval(() => this.renew(), 2000)
+    this.timer = setInterval(() => this.renew(), 400)
   }
   async renew() {
+    if(this.renewing)return
+    this.renewing=true
+    const wasLeader=this.leads()
     const t = Date.now(),
-      key = 'krikbuzz:leader'
+      key = this.prefix+'krikbuzz:leader'
     try {
       const renewed = await this.pub.eval(
-        'if redis.call("get",KEYS[1])==ARGV[1] then return redis.call("pexpire",KEYS[1],7000) end return 0',
+        'if redis.call("get",KEYS[1])==ARGV[1] then return redis.call("pexpire",KEYS[1],1800) end return 0',
         1,
         key,
         this.token,
       )
-      const acquired = renewed || (await this.pub.set(key, this.token, 'PX', 7000, 'NX'))
-      this.expires = acquired ? t + 6000 : 0
+      const acquired = renewed || (await this.pub.set(key, this.token, 'PX', 1800, 'NX'))
+      this.expires = acquired ? t + 1400 : 0
+      if(!wasLeader && this.leads())this.onAcquired?.()
     } catch {
       this.expires = 0
+    }finally{
+      this.renewing=false
     }
   }
   leads() {
@@ -54,7 +61,7 @@ export class RedisPubSub {
   }
   publish(id, event) {
     this.pub
-      .publish('match:' + id, JSON.stringify(event))
+      .publish(this.prefix+'match:' + id, JSON.stringify(event))
       .catch((err) => log('publish.error', { message: err.message }))
   }
   async close() {
@@ -63,7 +70,7 @@ export class RedisPubSub {
       .eval(
         'if redis.call("get",KEYS[1])==ARGV[1] then return redis.call("del",KEYS[1]) end return 0',
         1,
-        'krikbuzz:leader',
+        this.prefix+'krikbuzz:leader',
         this.token,
       )
       .catch(() => {})

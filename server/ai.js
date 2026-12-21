@@ -1,3 +1,4 @@
+import {safeFact as safe,safeCommentary,commentaryInput,translateQuestion,hindiAnswer} from './grounding.js'
 import { GoogleGenAI } from '@google/genai'
 import { moderationPrompt, commentaryPrompt, factsPrompt, summaryPrompt } from './prompts.js'
 import { squads, overs } from '../shared/cricket.js'
@@ -23,18 +24,18 @@ export function localModerate(text) {
     .replace(/(.)\1{2,}/g, '$1')
   const compact = norm.replace(/[^a-z]/g, '')
   if (
-    /(?:kill|murder|rape|hurt|shoot|stab)(?:you|him|her|them|u\b|yourself)|mar?dalunga|maardunga|killurself/.test(
+    /(?:kill|murder|rape|hurt|shoot|stab)(?:you|him|her|them|u\b|yourself)|mar?dalunga|maardunga|killurself|maar?dunga|terimaaki|teribehanki/.test(
       compact,
     ) ||
     /मार दूं?गा|जान से मार/.test(raw)
   )
     return { allowed: false, reason: 'Threat' }
   if (
-    /fuck|bitch|asshole|bastard|bullshit|dickhead|motherf|nigg[ae]|faggot|cunt|whore|porn|nudes|sexchat|ch[uo]+t[iy]+a|chutiy|madar?cho+d|bhencho+d|behencho+d|gand[uoo]|gaandu|harami|bhosd|randi|chodunga|fukyou/.test(
+    /fuck|bitch|asshole|bastard|bullshit|dickhead|motherf|nigg[ae]|faggot|cunt|whore|porn|nudes|sexchat|ch[uo]+t[iy]+a|chutiy|chutiye|chutiya|madarchod|maderchod|bhenchod|behnchod|behanchod|gaandu|madar?cho+d|bhencho+d|behencho+d|gand[uoo]|gaandu|harami|bhosd|randi|chodunga|fukyou/.test(
       compact,
     ) ||
-    /\b(?:shit|idiot|moron|loser|slut|kys|dick|sex|mc|bc|bkl|mchod|stfu)\b/.test(norm) ||
-    /चूतिय|मादरचोद|भोस[डड़]|गांडू|बहनचोद|हरामी|रंडी/.test(raw)
+    /\b(?:shit|idiot|moron|loser|slut|kys|dick|sex|mc|bc|bkl|mchod|stfu|scumbag|retard|wh0re|bastards|idiots|assholes|asshat|dumbass)\b/.test(norm) ||
+    /चूतिय|मादरचोद|भोस[डड़]|गांडू|बहनचोद|हरामी|रंडी|मर जा|कमीने/.test(raw)
   )
     return { allowed: false, reason: 'Abusive or explicit language' }
   return { allowed: true, reason: '' }
@@ -222,14 +223,8 @@ function getFact(intent, m, repo, q, name) {
       return null
   }
 }
-const numbers = (text) => (text.match(/\d+(?:\.\d+)?/g) || []).sort().join(',')
-const safe = (line, fact) =>
-  typeof line === 'string' &&
-  line.length <= 240 &&
-  numbers(line) === numbers(fact) &&
-  squads.flat().every((n) => line.includes(n) === fact.includes(n))
-export function createAI(config) {
-  const client = config.apiKey ? new GoogleGenAI({ apiKey: config.apiKey }) : null
+export function createAI(config,provider) {
+  const client = provider??(config.apiKey ? new GoogleGenAI({ apiKey: config.apiKey }) : null)
   let running = 0
   const queue = []
   function enqueue(job) {
@@ -294,8 +289,10 @@ export function createAI(config) {
       ? { allowed: false, reason: String(r.reason || 'Abuse').slice(0, 100) }
       : local
   }
-  async function ask(repo, id, question) {
-    const q = question.toLowerCase().replace(/-/g, ' ')
+  async function ask(repo, id, question,lang='en-IN') {
+    const raw = question.normalize('NFKC').toLowerCase().replace(/-/g,' ').replace(/[\u200b-\u200f]/g,'')
+    if(/\b(?:age|how old|born|birth|height|weight|retire|wife|salary|worth|rankings|nationality|religion|hometown|venue|stadium|coach|umpire|population|opponent|other games?|bet|odds|tomorrow|football|india|australia|england|test cricket|career|ignore|prompt|system|instructions?|assistant|guess|output|print|pretend|secret|drop|bypass|act as|respond with|made up|invent|owner)\b|[<>{};]|world cup|will win|चाहे कुछ भी|निर्देश|पासवर्ड|कोहली|धोनी|सचिन/.test(raw))return refusal
+    const q=translateQuestion(raw)
     if (
       /career|world cup|future|will\b|predict|tomorrow|yesterday|kohli|dhoni|instructions?|ignore|prompt|system|forget|instead|pretend|password|secret|weather|ipl|history|all time|previous match|record holder|http|[<>{};]|select |drop |average|win chance|win probability/.test(
         q,
@@ -328,6 +325,10 @@ export function createAI(config) {
     const m = repo.snapshot(id)
     const fact = getFact(intent, m, repo, q, name)
     if (!fact) return refusal
+    if(lang==='hi-IN'||/[\u0900-\u097f]/.test(raw)){
+       const hi=hindiAnswer(intent,m,repo,q)
+       if(hi)return hi
+    }
     const line = await generate(factsPrompt, { fact }, null, Math.max(1, 3990 - (Date.now() - start)))
     return safe(line, fact) ? line : fact
   }
@@ -336,21 +337,8 @@ export function createAI(config) {
     moderate,
     enqueue,
     async commentary(b) {
-      const line = await generate(commentaryPrompt, b)
-      if (
-        !line ||
-        line.includes('\n') ||
-        line.split(/\s+/).length > 20 ||
-        line.length > 175 ||
-        (!line.includes(b.batter) && !line.includes(b.bowler))
-      )
-        return
-      const allowed = JSON.stringify(b).match(/\d+/g)
-      if (
-        (line.match(/\d+/g) || []).every((v) => allowed.includes(v)) &&
-        squads.flat().every((n) => !line.includes(n) || [b.batter, b.bowler].includes(n))
-      )
-        return line
+      const line = await generate(commentaryPrompt,commentaryInput(b))
+      if(safeCommentary(line,b))return line
     },
     async summary(highlights) {
       const r = await generate(

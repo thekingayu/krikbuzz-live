@@ -7,6 +7,8 @@
     "node": ">=20"
   },
   "scripts": {
+    "test:redis": "node scripts/cluster.js",
+    "test:traffic": "node scripts/traffic.js",
     "build": "vite build",
     "start": "npm run build && node server/index.js",
     "serve": "node server/index.js",

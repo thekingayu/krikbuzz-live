@@ -29,6 +29,7 @@ export function settings(env = process.env) {
     secret: env.JWT_SECRET,
     randomSecret: () => randomBytes(32).toString('hex'),
     redis: env.REDIS_URL,
+    redisPrefix:env.REDIS_PREFIX||'',
     origins: env.CORS_ORIGIN?.split(',').map((x) => x.trim()),
     apiKey: env.GEMINI_API_KEY,
     model: env.GEMINI_MODEL || 'gemini-2.5-flash',

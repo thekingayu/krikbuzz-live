@@ -163,7 +163,7 @@ export function repository(config) {
     const overStart = !before.currentOver.some((x) => x.over === b.over)
     add.run(b)
     const s = scoreboard([...rows, b], m.innings)
-    const resume = s.finished ? Date.now() + (b.innings === 1 ? 8000 : 20000) : 0
+    const resume = s.finished ? b.ts + m.speed : 0
     run('UPDATE matches SET seq=?,resume_at=? WHERE id=?', b.seq, resume, m.id)
     const results =
       s.finished || (b.legal && b.ball_in_over === 6) ? settle(m, b, s.byOver[b.over].runs) : []
@@ -238,6 +238,19 @@ export function repository(config) {
     return { id: lastInsertRowid, name: u.name, userId: u.id, text, ts }
   }
   return {
+    lastDelivery:()=>one('SELECT ts FROM balls WHERE match_id=? ORDER BY seq DESC LIMIT 1','demo')?.ts,
+    games:(id,before)=>all(`SELECT game, min(seq) AS firstSeq, max(seq) AS lastSeq, max(ts) AS endedAt,
+       sum(CASE WHEN innings=1 THEN total_runs ELSE 0 END) AS mumbai,
+       sum(CASE WHEN innings=2 THEN total_runs ELSE 0 END) AS delhi,
+       max(innings) AS innings
+       FROM balls WHERE match_id=? AND game<? GROUP BY game ORDER BY game DESC LIMIT 12`,id,before),
+    replay:(id,game)=>db.transaction(()=>{
+      const rows=all(`SELECT b.*,c.text commentary FROM balls b LEFT JOIN commentary c
+        ON c.match_id=b.match_id AND c.seq=b.seq WHERE b.match_id=? AND b.game=? ORDER BY b.seq`,id,game)
+      if(!rows.length)fail(404,'No deliveries in this game')
+      return {game,balls:rows,scoreboard:scoreboard(rows,rows.at(-1).innings),summaries:summaries({id,game})}
+    })(),
+    votes:(id,game,innings,over)=>all('SELECT bucket,count(*) votes FROM predictions WHERE match_id=? AND game=? AND innings=? AND "over"=? GROUP BY bucket',id,game,innings,over),
     user,
     account,
     register,
