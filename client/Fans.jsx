@@ -138,8 +138,8 @@ export function Predict({ m, picks, user, login, notify, history = false, crowd 
         )}
         {history && (
           <p className="note">
-            Earn 10 points for an exact pick or 3 for an adjacent range. The timer is an estimate. Picks
-            close on the first delivery.
+            Earn 10 points for an exact pick or 3 for an adjacent range. The timer is an estimate.
+            Picks close on the first delivery.
           </p>
         )}
       </section>
@@ -225,7 +225,8 @@ export function Board({ state, user, mini }) {
           ) : (
             <div className="empty">
               <Trophy size={32} />
-              The first scored over will set the rankings.<Link to="predict">Make a prediction</Link>
+              The first scored over will set the rankings.
+              <Link to="predict">Make a prediction</Link>
             </div>
           )
         }
@@ -289,7 +290,11 @@ export function Feed({ balls, mini, catchUp, rail }) {
       {!mini && rail}
       {!mini && (
         <div className="toolbar pt-3">
-          <select value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Filter feed">
+          <select
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            aria-label="Filter feed"
+          >
             {['All balls', 'Wickets', 'Boundaries'].map((v) => (
               <option key={v}>{v}</option>
             ))}
@@ -312,7 +317,9 @@ export function Feed({ balls, mini, catchUp, rail }) {
         ) : (
           rows.slice(0, mini ? 5 : 600).map((b, i) => (
             <React.Fragment key={b.seq}>
-              {i > 0 && rows[i - 1].innings !== b.innings && <p className="divider">First innings</p>}
+              {i > 0 && rows[i - 1].innings !== b.innings && (
+                <p className="divider">First innings</p>
+              )}
               <div className="delivery">
                 <span className="over-num">{overLabel(b)}</span>
                 <Chip b={b} />
@@ -386,7 +393,10 @@ export function Chat({ state, user, login, notify, compact }) {
                   <div>
                     <b>{m.name}</b>
                     <time>
-                      {new Date(m.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                      {new Date(m.ts).toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
                     </time>
                     <p>{m.text}</p>
                   </div>
@@ -468,7 +478,7 @@ export function Ask({ notify, match, balls, status }) {
     setBusy(true)
     setQuestion('')
     try {
-      const offline = status !== 'live' && status !== 'connecting'
+      const offline = status === 'offline' || status === 'error'
       const info = offline
         ? { answer: cachedAnswer(match, balls, q, lang, game || undefined, archive) }
         : await api(path + '/ask', { question: q, lang, game: game || undefined })
@@ -552,7 +562,8 @@ export function Ask({ notify, match, balls, status }) {
         </a>
       </div>
       <p className="muted">
-        Ask about a player, an over or an earlier match. A match named in your question takes priority.
+        Ask about a player, an over or an earlier match. Gemini may process your question. Keep
+        personal details private.
       </p>
       <form
         className="composer"
@@ -604,7 +615,10 @@ export function Ask({ notify, match, balls, status }) {
           : [
               ...(game
                 ? []
-                : ['Who scored the most runs in the previous match?', 'Top scorer two matches ago?']),
+                : [
+                    'Who scored the most runs in the previous match?',
+                    'Top scorer two matches ago?',
+                  ]),
               ...suggestions,
             ]
         ).map((x) => (

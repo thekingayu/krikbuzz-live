@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
+import { startStream } from './stream'
 
 export const read = (key, def = null) => {
   try {
@@ -13,7 +14,7 @@ export const save = (key, x) => {
   } catch {}
 }
 export const path = '/matches/demo'
-export async function api(url, body, method) {
+export async function api(url, body, method, signal) {
   const signingIn = ['/auth/login', '/auth/signup', '/auth/key'].includes(url)
   const session = signingIn ? null : read('session')
   const r = await fetch('/api' + url, {
@@ -23,7 +24,7 @@ export async function api(url, body, method) {
       ...(session ? { Authorization: 'Bearer ' + session.token } : {}),
     },
     body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(signingIn ? 20000 : 12000),
+    signal: signal ?? AbortSignal.timeout(signingIn ? 20000 : 12000),
   }).catch((e) => {
     if (e.name === 'TimeoutError') throw Error('The server took too long. Please retry.')
     throw Error('Could not reach the match. Check your connection and retry.')
@@ -80,145 +81,92 @@ export function useLive(onEvent) {
     [balls, setBalls] = useState(cached.current.balls || [])
   const [status, setStatus] = useState(navigator.onLine ? 'connecting' : 'offline'),
     [retry, setRetry] = useState(0)
-  const socket = useRef(),
+  const stream = useRef(),
     handler = useRef()
   handler.current = onEvent
-  const lastSeq = useRef(
-    cached.current.match
-      ? Math.min(read('seq', cached.current.match.seq), cached.current.match.seq)
-      : 0,
-  )
   useEffect(() => {
     if (!match) return
-    const data = { match, balls: balls.filter((b) => b.game === match.game) }
+    // Cache an atomic score and feed. A ball can precede its scoreboard.
+    const data = { match, balls: balls.filter((b) => b.game === match.game && b.seq <= match.seq) }
+    if (match.seq >= match.startSeq && data.balls.at(-1)?.seq !== match.seq) return
     cached.current = data
-    // A ball, its line and the scoreboard arrive together. Serialize only the
-    // completed snapshot, outside the render that paints the live update.
-    const write = setTimeout(() => save('cache', data), 80)
+    const write = setTimeout(() => {
+      save('cache', data)
+      save('seq', match.seq)
+    }, 80)
     return () => clearTimeout(write)
   }, [match, balls])
   useEffect(() => {
-    let stop = false,
-      timer,
-      watchdog,
-      attempt = 0,
-      first = !cached.current.match,
-      syncing = true,
-      missed = 0
-    function later() {
-      if (stop) return
-      setStatus(!navigator.onLine ? 'offline' : cached.current.match ? 'reconnecting' : 'error')
-      clearTimeout(timer)
-      timer = setTimeout(
-        connect,
-        Math.min(15000, 600 * 2 ** Math.min(6, attempt++)) * (0.7 + Math.random() * 0.6),
-      )
+    function emit(m) {
+      if (m.type === 'snapshot') {
+        setMatch(m.match)
+        setBalls((a) => [
+          ...a.filter((b) => b.game === m.match.game && b.seq <= m.after),
+          ...m.balls,
+        ])
+      } else if (m.type === 'ball') {
+        setBalls((a) => [...a.filter((b) => b.game === m.game && b.seq < m.seq), m].slice(-600))
+      } else if (m.type === 'scoreboard') {
+        setMatch(m.match)
+        setBalls((a) => a.filter((b) => b.game === m.match.game))
+      } else if (m.type === 'commentary') {
+        setBalls((a) =>
+          a.map((b) =>
+            b.seq === m.seq ? { ...b, commentary: m.text, generated: m.generated } : b,
+          ),
+        )
+      } else if (m.type === 'innings_summary') {
+        setMatch((s) =>
+          s && s.game === m.game
+            ? { ...s, summaries: [...s.summaries.filter((x) => x.innings !== m.innings), m] }
+            : s,
+        )
+      } else handler.current(m)
     }
-    async function connect() {
-      if (stop || !navigator.onLine) return later()
-      try {
-        if (first) {
-          const { balls: history, ...snapshot } = await api(path + '?include=balls')
-          if (stop) return
-          lastSeq.current = snapshot.seq
-          save('seq', snapshot.seq)
-          setMatch(snapshot)
-          setBalls(history.filter((b) => b.seq <= snapshot.seq))
-          first = false
-        }
-        if (stop) return
-        syncing = true
-        missed = 0
-        const ws = new WebSocket(
+    const { match: saved, balls: rows } = cached.current
+    const valid =
+      saved &&
+      (saved.seq < saved.startSeq ||
+        (rows?.at(-1)?.seq === saved.seq && rows[0]?.seq === saved.startSeq))
+    const client = startStream({
+      initial: valid ? saved : null,
+      online: () => navigator.onLine,
+      open: (since) =>
+        new WebSocket(
           (location.protocol === 'https:' ? 'wss://' : 'ws://') +
             location.host +
             '/ws?matchId=demo&since=' +
-            lastSeq.current,
-        )
-        function watch() {
-          clearTimeout(watchdog)
-          watchdog = setTimeout(() => ws.close(), 45000)
-        }
-        watch()
-        socket.current = ws
-        ws.onopen = () => {
-          const token = read('session')?.token
-          if (token) ws.send(JSON.stringify({ type: 'auth', token }))
-        }
-        ws.onmessage = (e) => {
-          if (stop) return
-          watch()
-          const m = JSON.parse(e.data)
-          if (m.type === 'ball') {
-            if (m.seq <= lastSeq.current) return
-            if (m.seq !== lastSeq.current + 1) {
-              ws.close()
-              return
-            }
-            lastSeq.current = m.seq
-            save('seq', m.seq)
-            if (syncing) missed++
-            setBalls((a) => [...a.filter((b) => b.game === m.game), m].slice(-600))
-          } else if (m.type === 'scoreboard') {
-            // A live ball can overtake the final replay snapshot. Keep the
-            // newer score and still acknowledge the end of catch-up.
-            if (m.match.seq >= lastSeq.current) {
-              setMatch(m.match)
-              setBalls((a) => a.filter((b) => b.game === m.match.game))
-            }
-            if (syncing && m.caughtUp !== undefined) {
-              syncing = false
-              attempt = 0
-              setStatus('live')
-              handler.current({ type: 'connected', missed })
-            }
-          } else if (m.type === 'commentary') {
-            setBalls((a) =>
-              a.map((b) =>
-                b.seq === m.seq ? { ...b, commentary: m.text, generated: m.generated } : b,
-              ),
-            )
-          } else if (m.type === 'innings_summary') {
-            setMatch((s) =>
-              s && s.game === m.game
-                ? { ...s, summaries: [...s.summaries.filter((x) => x.innings !== m.innings), m] }
-                : s,
-            )
-          } else if (!syncing) handler.current(m)
-        }
-        ws.onclose = (e) => {
-          clearTimeout(watchdog)
-          if (e.code === 4001) {
-            first = true
-            lastSeq.current = 0
-          }
-          later()
-        }
-        ws.onerror = () => ws.close()
-      } catch {
-        later()
-      }
-    }
+            since,
+        ),
+      fetchScore: (since, signal) =>
+        api(path + '?include=balls&since=' + since, null, 'GET', signal),
+      emit,
+      token: () => read('session')?.token,
+      status: setStatus,
+    })
+    stream.current = client
     const online = () => setRetry((n) => n + 1)
     const offline = () => {
+      client.stop()
       setStatus('offline')
-      socket.current?.close()
+    }
+    const visible = () => {
+      if (!document.hidden) client.resume()
     }
     window.addEventListener('online', online)
     window.addEventListener('offline', offline)
-    connect()
+    window.addEventListener('pageshow', visible)
+    document.addEventListener('visibilitychange', visible)
     return () => {
-      stop = true
-      clearTimeout(timer)
-      clearTimeout(watchdog)
-      socket.current?.close()
+      client.stop()
       window.removeEventListener('online', online)
       window.removeEventListener('offline', offline)
+      window.removeEventListener('pageshow', visible)
+      document.removeEventListener('visibilitychange', visible)
     }
   }, [retry])
   function identify(token) {
-    if (socket.current?.readyState === 1)
-      socket.current.send(JSON.stringify({ type: 'auth', token }))
+    stream.current?.identify(token ?? null)
   }
   return { match, balls, status, retry: () => setRetry((n) => n + 1), identify }
 }

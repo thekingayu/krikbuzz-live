@@ -109,6 +109,9 @@ try {
   assert.equal((await call(1, path + '/predictions', null, token))[0].scored, 1)
   assert((await call(0, path + '/ask', { question: 'Who is the top scorer?' })).answer)
   assert.equal((await call(0, path + '/balls?since=' + head.seq)).balls[0].seq, head.seq + 1)
+  const sample = await call(0, path + '?include=balls&since=' + (head.seq + 6))
+  assert.equal(sample.balls[0].seq, head.seq + 7)
+  assert.equal(sample.balls.at(-1).seq, sample.seq)
   await call(0, path + '/leaderboard')
   await call(1, path + '/poll?innings=1&over=0')
   for (const ws of sockets) ws.terminate()
@@ -116,6 +119,11 @@ try {
   await boot(0)
   assert.equal((await call(0, 'auth/me', null, token)).id, result.user.id)
   assert((await call(0, path)).seq >= head.seq + 10)
+  await call(0, path + '/simulate', { action: 'reset' }, admin.token)
+  const [game] = await call(0, path + '/games')
+  assert.equal(game.innings, 1)
+  assert.equal(game.delWickets, 0)
+  assert(Number.isInteger(game.mumWickets))
   console.log({
     connections: groups.length,
     deliveries: 500,

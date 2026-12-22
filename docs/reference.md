@@ -19,7 +19,7 @@ Open [Live](http://localhost:3000/live), [Analytics](http://localhost:3000/analy
 - **Predict** uses one-based over numbers on screen and zero-based numbers in the API. The displayed timer estimates the next start. Extras, pauses and innings changes can move it. An exact range earns 10 points and a neighbouring range earns 3. The leaderboard spans games for the demo match. A run of 3 earns a streak, and 5 earns Oracle.
 - **Replay** lets you scrub through the current match or a recent game. Filter by boundaries or wickets, change playback speed, and bookmark moments. Select a saved moment to jump back to that ball. Playback is a snapshot. The live feed continues in the background. Saved moments and preferences are local to this browser profile.
 - **Matchups** compares a batter with each bowler they have faced. **Listen** reads highlights, over totals or every ball in English or Hindi when browser voices are available.
-- **Chat** requires a login to post. Shared SQLite timestamps limit a fan to 5 attempts per rolling 10 seconds. The admin log contains reasons, names and timestamps, without blocked message bodies.
+- **Chat** requires a login to post. Shared database timestamps limit a fan to 5 attempts per rolling 10 seconds. The admin log contains reasons, names and timestamps, without blocked message bodies.
 - **Ask** supports questions such as “Who is the top scorer?”, “How many boundaries in over 3?”, “What was the powerplay score?” and “What is the required rate?”. The default scope is the current innings. Ask for both innings for combined counts. Voice input depends on browser support and may require connectivity. The language selector controls dictation and read-aloud voices. Try “स्कोर क्या है?” or “सबसे ज्यादा रन किसने बनाए?” for Hindi responses. Common questions also work offline against the saved scorecard. Other Hindi requests may use an English answer. Only recorded match facts are available.
 - **Match insights** contains runs by over, a cumulative worm, run rates and a run distribution ring. The win estimate uses the remaining deliveries, wickets and a smoothed first-innings projection or the chase requirement. It is illustrative, with no external odds.
 - **Share** opens the device share sheet for a PNG where supported, otherwise it downloads the image. Wicket notifications are opt-in from the bell. The browser may need HTTPS or localhost for notifications, installation, speech, sharing and service workers.
@@ -31,6 +31,10 @@ This local project reads `GEMINI_API_KEY` from the server environment or a priva
 After installing dependencies, run `npm run test:gemini` to request four real responses. The script uses an isolated in-memory match, one simulated delivery, one factual question and two synthetic messages. It verifies the returned content, HTTP status, persistence and model response counters. Local fallbacks fail the check. To retest selected cases, run `npm run test:gemini -- ask,block`. These deliberate tests use their own isolated budget and consume project quota. No real fan records are used.
 
 The server asks Gemini to enrich a sample of deliveries. The app stores an immediate local line for every ball, including during provider outages. A Gemini badge marks accepted model answers and enriched feed lines. A missing badge means a local answer or line is shown. The admin dashboard shows call counts, timeouts and guardrail rejections. A 429 triggers a one-minute backoff. Google receives match inputs, questions or chat when enabled. Remove the key and restart for fully local processing.
+
+On Vercel use a Production Secret named `GEMINI_API_KEY`. The browser never receives it. Keep the project on the Google Free Tier and leave billing disabled. The app also limits calls across workers to six per rolling minute and 48 per rolling day by default. A local answer remains available if the provider rejects a call.
+
+An authenticated `POST /api/matches/demo/chat?preview=1` uses the same rate limiter and moderation checks as a post. It returns 200 for an allowed message or 422 for a rejected one without publishing or storing the test text. A model verdict includes `X-Moderation-Source: Gemini`. Look for `X-Answer-Source: Gemini` on Ask and `generated` on accepted ball commentary.
 
 ## Configuration
 
@@ -61,6 +65,8 @@ Copy [`.env.example`](../.env.example) to `.env` only when overriding defaults. 
 The admin pause state, last ball, break deadline and game survive restarts. A restart restores the configured interval. Reset creates a fresh game immediately, leaving sequence numbers and archived records intact. A pick for an over that never starts receives no points.
 
 ## HTTP and WebSocket contract
+
+`GET /api/matches/demo?include=balls&since=45` returns the current scoreboard and only current-game deliveries newer than 45 through that snapshot. Use the separate balls route for replay across games.
 
 Routes return JSON. Send `Authorization: Bearer <token>` for user actions. Login and signup return a token and the public user fields. Errors use `{"error":"message"}`. Blocked chat adds a reason. Rate limits return Retry-After in seconds. Replace `:id` with `demo`.
 

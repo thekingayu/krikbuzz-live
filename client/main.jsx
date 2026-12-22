@@ -19,6 +19,8 @@ import {
   Users,
   History,
   LayoutGrid,
+  Heart,
+  ArrowUp,
 } from 'lucide-react'
 import { useLive, useResource, api, path, read, save } from './live'
 import { Scorecard, Hero, Probability, Summary, Charts } from './Score'
@@ -32,6 +34,7 @@ import './extras.css'
 import { AnalysisPage, ScoreRibbon, LivePulse, HistoryPage } from './DataPages'
 import { pages, titleFor } from '../shared/pages'
 import './data.css'
+import './footer.css'
 
 const tabs = [
   ['Live', Radio],
@@ -51,6 +54,59 @@ const active = () => {
 }
 const phoneTabs = ['Live', 'Analytics', 'Predict', 'Ask']
 const names = tabs.map(([v]) => v.toLowerCase())
+function Footer({ install }) {
+  function toTop() {
+    document.querySelector('main')?.focus({ preventScroll: true })
+    window.scrollTo({
+      top: 0,
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        ? 'instant'
+        : 'smooth',
+    })
+  }
+  return (
+    <footer className="match-footer wrap">
+      <div className="footer-main">
+        <div className="footer-brand">
+          <Brand />
+          <p>Simulated T20 cricket · Mumbai vs Delhi</p>
+          {install && (
+            <button className="text-action" onClick={() => install.prompt()}>
+              <Download size={16} /> Install app
+            </button>
+          )}
+        </div>
+        <div className="footer-links">
+          <h2>Match centre</h2>
+          <a href="/live">Live score</a>
+          <a href="/feed">Ball by ball</a>
+          <a href="/history">Match history</a>
+        </div>
+        <div className="footer-links">
+          <h2>Explore</h2>
+          <a href="/analytics">Analytics</a>
+          <a href="/players">Players</a>
+          <a href="/ask">Ask the match</a>
+        </div>
+        <div className="footer-links">
+          <h2>Fan zone</h2>
+          <a href="/predict">Predictions</a>
+          <a href="/board">Leaderboard</a>
+          <a href="/chat">Fan chat</a>
+        </div>
+      </div>
+      <div className="footer-credit">
+        <span>
+          Made with <Heart size={15} fill="currentColor" aria-hidden />
+          <span className="sr-only">love</span> by <b>Ayush</b>
+        </span>
+        <button onClick={toTop}>
+          Back to top <ArrowUp size={15} />
+        </button>
+      </div>
+    </footer>
+  )
+}
 function App() {
   const [view, setView] = useState(active()),
     [theme, setTheme] = useState(read('theme', 'dark')),
@@ -329,7 +385,9 @@ function App() {
             <WifiOff size={18} />
             {status === 'offline'
               ? 'Offline, showing last known score'
-              : 'Reconnecting… Showing the last saved score.'}
+              : status === 'polling'
+                ? 'Updating scores while the live connection recovers.'
+                : 'Reconnecting… Showing the last saved score.'}
             <button onClick={retry}>Retry</button>
           </div>
         )}
@@ -404,17 +462,10 @@ function App() {
                 </aside>
               </div>
             )}
-            <footer>
-              <span>Simulated T20 match · Krikbuzz Live</span>
-              {install && (
-                <button className="text-action" onClick={() => install.prompt()}>
-                  <Download size={16} /> Install app
-                </button>
-              )}
-            </footer>
           </>
         )}
       </main>
+      <Footer install={install} />
       {dialog === 'replay' && m && <Replay m={m} balls={balls} close={close} />}
       {dialog === 'duel' && <Matchups balls={balls} close={close} />}
       {dialog === 'audio' && <AudioOptions audio={audio} close={close} />}

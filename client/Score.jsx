@@ -1,20 +1,30 @@
 import React, { useState } from 'react'
-import { Share2, TrendingUp, Info, Users, MapPin, CheckCircle2, ChartNoAxesCombined } from 'lucide-react'
+import {
+  Share2,
+  TrendingUp,
+  Info,
+  Users,
+  MapPin,
+  CheckCircle2,
+  ChartNoAxesCombined,
+} from 'lucide-react'
 import { teams } from '../shared/cricket'
 import { Heading, Team, Player, Chip, Bat, Modal, Link } from './common'
 import { api, path } from './live'
 export function Hero({ match: m, status, notify, bursts, share }) {
   const s = m.scoreboard
   const label =
-    status !== 'live'
-      ? status
-      : m.status === 'paused'
-        ? 'paused'
-        : s.finished
-          ? s.result
-            ? 'final'
-            : 'interval'
-          : 'live'
+    status === 'polling'
+      ? 'syncing'
+      : status !== 'live'
+        ? status
+        : m.status === 'paused'
+          ? 'paused'
+          : s.finished
+            ? s.result
+              ? 'final'
+              : 'interval'
+            : 'live'
   const score = (i) => (i === 0 ? s.first || s : s.innings === 2 ? s : null)
   const react = (emoji) => api(path + '/reactions', { emoji }).catch((e) => notify(e.message))
   function side(i) {
@@ -137,7 +147,9 @@ function Table({ s, bowling, full }) {
   if (!players.length && bowling && !s.legalBalls)
     players = [{ name: s.bowler, overs: '0.0', maidens: 0, runs: 0, wickets: 0, economy: 0 }]
   if (!players.length) return null
-  const heads = bowling ? ['Bowler', 'O', 'M', 'R', 'W', 'Econ'] : ['Batter', 'R', 'B', '4s', '6s', 'SR']
+  const heads = bowling
+    ? ['Bowler', 'O', 'M', 'R', 'W', 'Econ']
+    : ['Batter', 'R', 'B', '4s', '6s', 'SR']
   return (
     <table className="stats">
       <thead>
@@ -305,15 +317,23 @@ export function Charts({ s, balls }) {
       count += o.balls
       return {
         value:
-          mode === 'Worm' ? total : mode === 'Run rate' ? (count ? (total * 6) / count : 0) : o.runs,
-        required: x.target && count < 120 ? Math.max(0, ((x.target - total) * 6) / (120 - count)) : 0,
+          mode === 'Worm'
+            ? total
+            : mode === 'Run rate'
+              ? count
+                ? (total * 6) / count
+                : 0
+              : o.runs,
+        required:
+          x.target && count < 120 ? Math.max(0, ((x.target - total) * 6) / (120 - count)) : 0,
       }
     })
   }
   const data = sets.map(series)
   const high =
     Math.ceil(
-      Math.max(10, ...data.flat().flatMap((o) => [o.value, mode === 'Run rate' ? o.required : 0])) / 4,
+      Math.max(10, ...data.flat().flatMap((o) => [o.value, mode === 'Run rate' ? o.required : 0])) /
+        4,
     ) * 4
   const y = (n) => 168 - (n / high) * 148,
     x = (i) => 46 + i * 25

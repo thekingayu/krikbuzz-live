@@ -129,6 +129,8 @@ Hosted workers read the scoreboard and latest committed event ID together. The s
 
 Where supported, the hub compresses public scoreboard frames of at least 1 KiB using WebSocket per-message deflate. Ball frames bypass compression. Clients without the extension receive the same JSON.
 
+**Recovering a silent stream.** The [browser transport](client/stream.js) watches scoreboard progress independently of pings, chat and commentary. At the standard 2.5-second match pace, 3.8 seconds without a new score starts an HTTP catch-up and replaces the stalled socket without waiting for its close handshake. While disconnected, it requests just the missing current-game balls with the new snapshot every 1.25 seconds after the previous request finishes. A late response cannot overwrite a newer delivery. Once the new socket advances the score, the polling stops. A tab returning to the foreground checks immediately.
+
 The browser stores the cursor and retries with exponential backoff and jitter. A first visit fetches the current snapshot and its history. If a saved cursor is ahead of the database, the server closes with code `4001` and the browser reloads a fresh snapshot. For HTTP replay, `GET /api/matches/demo/balls?since=812` is exclusive and returns up to 5,000 rows. While `hasMore` is true, use the final row's `seq` for the next page.
 
 **Delivery guarantees.** The replay guarantee applies to stored balls. Reactions are transient. Chat and prediction history have their own HTTP endpoints. A slow socket pauses replay above 256 KiB of pending output. The send guard terminates a connection above 1 MiB. The hub checks liveness every 20 seconds. A server crash between commit and publication can delay a ball until a reconnect or the next detected gap.

@@ -122,11 +122,11 @@ export async function createApp(config = settings(), auto = true) {
   router.get('/', async (req, res) => {
     const match = await repo.snapshot(req.matchId)
     if (req.query.include !== 'balls') return res.json(match)
-    const balls = await repo.history(
-      req.matchId,
-      match.startSeq - 1,
-      Math.max(1, match.seq - match.startSeq + 1),
-    )
+    const since = Number(req.query.since ?? 0)
+    if (!integer(since, 0, Number.MAX_SAFE_INTEGER)) fail(400, 'Invalid sequence')
+    const after = Math.max(match.startSeq - 1, since <= match.seq ? since : 0)
+    const balls =
+      after >= match.seq ? [] : await repo.history(req.matchId, after, match.seq - after)
     res.json({ ...match, balls: balls.filter((b) => b.seq <= match.seq) })
   })
   router.get('/games', async (req, res) => {
@@ -194,11 +194,13 @@ export async function createApp(config = settings(), auto = true) {
       res.set('Retry-After', String(delay))
       fail(429, 'Please wait before sending more messages.')
     }
-    const verdict = await ai.moderate(text)
+    const preview = req.query.preview === '1'
+    const verdict = await ai.moderate(text, () => res.set('X-Moderation-Source', 'Gemini'))
     if (!verdict.allowed) {
-      await repo.moderate(req.user.id, verdict.reason)
+      if (!preview) await repo.moderate(req.user.id, verdict.reason)
       fail(422, 'Message blocked by moderation', { reason: verdict.reason })
     }
+    if (preview) return res.json({ allowed: true })
     const message = await repo.sendChat(req.matchId, req.user, text)
     await bus.publish(req.matchId, { type: 'chat', ...message })
     res.status(201).json(message)

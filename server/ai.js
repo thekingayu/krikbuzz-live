@@ -123,7 +123,7 @@ export function createAI(config, provider, reserve = () => true) {
             systemInstruction: prompt,
             temperature: 0,
             abortSignal: controller.signal,
-            // Gemini requires a server deadline of at least 10s. The local abort above enforces 2s/4s.
+            // Keep the provider deadline separate from the shorter local abort.
             httpOptions: { timeout: 15000, retryOptions: { attempts: 1 } },
             ...(['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite'].includes(config.model)
               ? { thinkingConfig: { thinkingLevel: 'MINIMAL' } }
@@ -156,7 +156,7 @@ export function createAI(config, provider, reserve = () => true) {
       clearTimeout(timer)
     }
   }
-  async function moderate(text) {
+  async function moderate(text, onModel) {
     const local = localModerate(text)
     if (!local.allowed || /^(?:what a hit|kill it|bowler got smashed)[.! ]*$/i.test(text))
       return local
@@ -170,6 +170,7 @@ export function createAI(config, provider, reserve = () => true) {
       },
       2000,
     )
+    if (typeof r?.allowed === 'boolean') onModel?.()
     return r?.allowed === false
       ? { allowed: false, reason: String(r.reason || 'Abuse').slice(0, 100) }
       : local
@@ -231,7 +232,7 @@ export function createAI(config, provider, reserve = () => true) {
     moderate,
     enqueue,
     async commentary(b) {
-      const line = await generate(commentaryPrompt, commentaryInput(b))
+      const line = await generate(commentaryPrompt, commentaryInput(b), null, 6500)
       if (safeCommentary(line, b)) return line
       if (line) calls.rejected++
     },

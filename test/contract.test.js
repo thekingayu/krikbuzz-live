@@ -114,6 +114,11 @@ describe('REST contract', () => {
     expect(h.body[0].points).toBe(10)
   })
   it('gives ascending exclusive replay and commentary', async () => {
+    const delta = await http.get(path + '?include=balls&since=6').expect(200)
+    expect(delta.body.seq).toBe(9)
+    expect(delta.body.balls.map((b) => b.seq)).toEqual([7, 8, 9])
+    expect((await http.get(path + '?include=balls&since=9')).body.balls).toEqual([])
+    await http.get(path + '?include=balls&since=-1').expect(400)
     const { body } = await http.get(path + '/balls?since=6').expect(200)
     expect(body.balls.map((b) => b.seq)).toEqual([7, 8, 9])
     expect(body.balls.every((b) => b.commentary.length > 0)).toBe(true)
@@ -122,6 +127,9 @@ describe('REST contract', () => {
   })
   it('stores only allowed chat, includes history and issues Retry-After on the sixth message', async () => {
     await post('/chat', { text: 'test' }).expect(401)
+    await post('/chat?preview=1', { text: 'Friendly practice' }, admin).expect(200, { allowed: true })
+    await post('/chat?preview=1', { text: 'I will kill you' }, admin).expect(422)
+    await http.get(path + '/chat').expect(200, [])
     const blocked = await post('/chat', { text: 'I will kill you' }, admin).expect(422)
     expect(blocked.body).toMatchObject({ error: 'Message blocked by moderation', reason: 'Threat' })
     for (const text of ['what a hit', 'kill it', 'bowler got smashed', 'great six', 'nice shot'])

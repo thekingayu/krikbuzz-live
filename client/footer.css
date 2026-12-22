@@ -1,0 +1,171 @@
+#root {
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+}
+main.wrap {
+  flex: 1;
+  padding-bottom: clamp(22px, 3.4vw, 44px);
+}
+.match-footer {
+  --ink: #f7fbff;
+  --accent: #bbfa5c;
+  --bg: #101d2c;
+  display: block;
+  position: relative;
+  background: #0d1827;
+  color: #bfcddd;
+  overflow: hidden;
+  isolation: isolate;
+  border: 1px solid #ffffff14;
+  border-radius: 20px;
+  margin: 0 auto 28px;
+  padding-inline: clamp(20px, 3vw, 42px);
+}
+.match-footer::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background:
+    linear-gradient(95deg, #081323a3, #0e1a2bed 46%, #101b2b 78%),
+    linear-gradient(0deg, #091320 3%, #101c3159 76%),
+    url(/stadium.webp) left center / auto 132% no-repeat;
+}
+.footer-main {
+  display: grid;
+  align-items: start;
+  grid-template-columns: minmax(265px, 2fr) repeat(3, minmax(120px, 1fr));
+  gap: 24px;
+  padding: 32px 0 25px;
+}
+.footer-brand .brand {
+  width: fit-content;
+  font-size: 25px;
+  letter-spacing: -1.2px;
+}
+.footer-brand .brand svg {
+  width: 40px;
+}
+.footer-brand p {
+  color: #c6d3df;
+  margin-top: 12px;
+  font-size: 13px;
+}
+.footer-brand button {
+  font-size: 13px;
+  margin-top: 10px;
+}
+.footer-links h2 {
+  color: var(--ink);
+  font-size: 14px;
+  letter-spacing: -0.15px;
+  font-weight: 700;
+  margin-bottom: 7px;
+}
+.footer-links a {
+  display: flex;
+  align-items: center;
+  width: fit-content;
+  min-height: 31px;
+  font-size: 13px;
+  color: #b9c9db;
+}
+.footer-credit,
+.footer-credit > span,
+.footer-credit button {
+  display: flex;
+  align-items: center;
+}
+.footer-credit {
+  justify-content: space-between;
+  border-top: 1px solid #dfedff24;
+  padding-block: 9px;
+  font-size: 13px;
+}
+.footer-credit > span {
+  gap: 5px;
+}
+.footer-credit b {
+  color: var(--ink);
+  font-weight: 650;
+}
+.footer-credit > span svg {
+  color: #ff617b;
+}
+.footer-credit button {
+  gap: 8px;
+  min-height: 40px;
+  font-weight: 600;
+}
+.footer-credit button svg {
+  color: var(--accent);
+}
+.footer-links a:hover,
+.footer-credit button:hover {
+  color: var(--accent);
+}
+@media (max-width: 959px) {
+  .match-footer {
+    margin-bottom: calc(82px + env(safe-area-inset-bottom));
+  }
+}
+@media (max-width: 800px) {
+  .footer-main {
+    grid-template-columns: repeat(3, 1fr);
+    padding-block: 24px 18px;
+    gap: 22px 10px;
+  }
+  .footer-brand {
+    grid-column: 1 / -1;
+  }
+  .footer-brand p {
+    margin-top: 7px;
+  }
+  .footer-links a {
+    min-height: 36px;
+  }
+}
+@media (max-width: 520px) {
+  .match-footer {
+    padding-inline: 16px;
+    border-radius: 16px;
+  }
+  .footer-main {
+    gap: 20px 6px;
+    grid-template-columns: 1.1fr 1fr 1fr;
+  }
+  .footer-links a,
+  .footer-credit,
+  .footer-brand p {
+    font-size: 12px;
+  }
+  .footer-links h2 {
+    font-size: 13px;
+  }
+  .footer-links a {
+    min-height: 38px;
+  }
+  .footer-credit button {
+    gap: 4px;
+  }
+  .match-footer::before {
+    background:
+      linear-gradient(0deg, #0c1929 62%, #0b192ac9),
+      url(/stadium.webp) center top / 100% auto no-repeat;
+  }
+}
+@media (max-width: 370px) {
+  .footer-main {
+    grid-template-columns: 1fr 1fr;
+  }
+  .footer-links:last-child {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+  .footer-links:last-child h2 {
+    width: 100%;
+  }
+}

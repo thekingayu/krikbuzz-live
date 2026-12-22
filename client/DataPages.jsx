@@ -21,6 +21,7 @@ import { Team, Player, Heading, Chip, Resource, Bat } from './common'
 import { Charts, Summary, Probability, Scorecard } from './Score'
 import { teams, overs } from '../shared/cricket'
 import { aggregate, inningsStats, leaders, form } from '../shared/analysis'
+import { historyResult, historyScore } from '../shared/archive'
 import { path, useResource, read } from './live'
 const short = ['MUM', 'DEL']
 const colors = ['var(--blue)', 'var(--orange)']
@@ -303,7 +304,9 @@ function Momentum({ data, n }) {
   const high = Math.max(
     4,
     Math.ceil(
-      Math.max(0, ...data.flatMap((d) => d.overs.map((o) => o[value]))) / 4 / (stat === 'Runs' ? 5 : 1),
+      Math.max(0, ...data.flatMap((d) => d.overs.map((o) => o[value]))) /
+        4 /
+        (stat === 'Runs' ? 5 : 1),
     ) *
       4 *
       (stat === 'Runs' ? 5 : 1),
@@ -398,7 +401,10 @@ function Momentum({ data, n }) {
                 'M38 202 ' + d.overs.map((o) => 'L' + x(o.number) + ' ' + y(o[value])).join(' ')
               return d.balls > 0 ? (
                 <g key={i} opacity={n === i + 1 ? 1 : 0.65}>
-                  <path d={line + ' L' + x(d.overs.length) + ' 202Z'} fill={'url(#fill' + i + ')'} />
+                  <path
+                    d={line + ' L' + x(d.overs.length) + ' 202Z'}
+                    fill={'url(#fill' + i + ')'}
+                  />
                   <path
                     d={line}
                     stroke={colors[i]}
@@ -457,7 +463,9 @@ function Momentum({ data, n }) {
                     (item.runs === 1 ? ' run · ' : ' runs · ') +
                     item.wickets +
                     (item.wickets === 1 ? ' wicket' : ' wickets') +
-                    (item.legal < 6 ? ' · ' + item.legal + (item.legal === 1 ? ' ball' : ' balls') : '')
+                    (item.legal < 6
+                      ? ' · ' + item.legal + (item.legal === 1 ? ' ball' : ' balls')
+                      : '')
                   : 'Over not played'}
                 {compare && item && item.legal === compare.legal
                   ? ' · ' +
@@ -489,7 +497,11 @@ function Breakdown({ a }) {
     <section className="panel mix">
       <Heading icon={Target}>Where runs came from</Heading>
       <div className="mix-body">
-        <svg viewBox="0 0 148 148" role="img" aria-label={a.boundaryShare + '% of runs from boundaries'}>
+        <svg
+          viewBox="0 0 148 148"
+          role="img"
+          aria-label={a.boundaryShare + '% of runs from boundaries'}
+        >
           <circle cx="74" cy="74" r="61" stroke="var(--alt)" strokeWidth="16" fill="none" />
           {group.map(([label, v, c]) => {
             const length = (100 * v) / (a.runs || 1),
@@ -511,7 +523,14 @@ function Breakdown({ a }) {
               />
             )
           })}
-          <text x="74" y="77" textAnchor="middle" fill="currentColor" fontSize="30" fontWeight="740">
+          <text
+            x="74"
+            y="77"
+            textAnchor="middle"
+            fill="currentColor"
+            fontSize="30"
+            fontWeight="740"
+          >
             {a.boundaryShare}%
           </text>
           <text x="74" y="96" textAnchor="middle" fill="var(--muted)" fontSize="11">
@@ -547,7 +566,10 @@ function Phases({ a }) {
           </div>
           <div className="phase-fill">
             <i
-              style={{ width: (p.runs * 100) / high + '%', background: [...colors, 'var(--accent)'][i] }}
+              style={{
+                width: (p.runs * 100) / high + '%',
+                background: [...colors, 'var(--accent)'][i],
+              }}
             />
           </div>
           <small>
@@ -647,7 +669,8 @@ function Comparisons({ s, balls }) {
   const players = bat ? list.batters : list.bowlers
   const [names, setNames] = useState([])
   const left = players.find((x) => x.name === names[0]) || players[0]
-  const right = players.find((x) => x.name === names[1] && x !== left) || players.find((x) => x !== left)
+  const right =
+    players.find((x) => x.name === names[1] && x !== left) || players.find((x) => x !== left)
   const chosen = [left, right]
   const labels = bat
     ? ['Runs', 'Balls faced', 'Strike rate', 'Fours', 'Sixes', 'Boundary share', 'Dot balls']
@@ -676,7 +699,9 @@ function Comparisons({ s, balls }) {
           Head to head
         </Heading>
         {!right ? (
-          <p className="empty">Comparison opens once two players have {bat ? 'batted' : 'bowled'}.</p>
+          <p className="empty">
+            Comparison opens once two players have {bat ? 'batted' : 'bowled'}.
+          </p>
         ) : (
           <>
             <div className="duo">
@@ -873,7 +898,9 @@ export function HistoryPage({ current }) {
                     </button>
                   ))}
                 </div>
-                <small>{shown.length} matches</small>
+                <small>
+                  {shown.length} {shown.length === 1 ? 'match' : 'matches'}
+                </small>
               </div>
               {shown.length === 0 ? (
                 <section className="panel empty">
@@ -904,24 +931,12 @@ export function HistoryPage({ current }) {
                         <div key={t} className="game-team">
                           <Team i={i} />
                           {t}
-                          <b>
-                            {i === 0
-                              ? g.mumbai + '/' + g.mumWickets
-                              : g.innings === 2
-                                ? g.delhi + '/' + g.delWickets
-                                : '—'}
-                          </b>
+                          <b>{historyScore(g, i)}</b>
                         </div>
                       ))}
                       <p>
-                        {g.completed
-                          ? g.mumbai === g.delhi
-                            ? 'Match tied'
-                            : g.mumbai > g.delhi
-                              ? 'Mumbai won by ' + (g.mumbai - g.delhi) + ' runs'
-                              : 'Delhi won by ' + (10 - g.delWickets) + ' wickets'
-                          : 'Stopped early'}{' '}
-                        · {g.boundaries} boundaries
+                        {historyResult(g)} · {g.boundaries}{' '}
+                        {g.boundaries === 1 ? 'boundary' : 'boundaries'}
                       </p>
                       <div className="game-links">
                         <a className="text-action" href={gameLink('analytics', g.game)}>
@@ -946,7 +961,10 @@ export function HistoryPage({ current }) {
                   </button>
                 )}
                 {games.length === 12 && games.at(-1).game > 1 && (
-                  <button className="secondary" onClick={() => set([...cursors, games.at(-1).game])}>
+                  <button
+                    className="secondary"
+                    onClick={() => set([...cursors, games.at(-1).game])}
+                  >
                     Older
                     <ArrowRight size={16} />
                   </button>

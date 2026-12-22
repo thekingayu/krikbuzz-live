@@ -1,0 +1,169 @@
+// A responsive socket is one that advances the score. Heartbeats, reactions
+// and AI text are useful, but none of them prove a new score was delivered.
+export function startStream({ initial, open, fetchScore, emit, status, online, token }) {
+  let head = initial
+  let seq = head?.seq ?? 0
+  let ws, reconnect, watch, poll, request
+  let stopped = false,
+    attempt = 0,
+    syncing = true,
+    missed = 0,
+    backingUp = false
+  let lastProgress = Date.now()
+  const staleMs = () =>
+    head?.status === 'paused' ? 20000 : Math.max(3700, (head?.speed || 2500) + 1300)
+  const arm = () => {
+    clearTimeout(watch)
+    if (!stopped && online()) watch = setTimeout(stale, staleMs())
+  }
+  function drop() {
+    const old = ws
+    ws = null
+    if (old) {
+      old.onopen = old.onmessage = old.onerror = old.onclose = null
+      old.close()
+    }
+  }
+  function retry() {
+    drop()
+    if (stopped || !online() || reconnect) return
+    const delay = Math.min(10000, 500 * 2 ** Math.min(5, attempt++))
+    reconnect = setTimeout(connect, delay * (0.8 + Math.random() * 0.4))
+  }
+  function stale() {
+    if (stopped || !online()) return
+    // Never wait for a stalled WebSocket's close handshake. Poll only while the
+    // stream is unhealthy, and let a fresh socket resume at the same cursor.
+    if (!backingUp) {
+      backingUp = true
+      status(head ? 'reconnecting' : 'connecting')
+      retry()
+    } else if (ws) retry()
+    refresh()
+    arm()
+  }
+  function healthy() {
+    lastProgress = Date.now()
+    backingUp = false
+    attempt = 0
+    clearTimeout(poll)
+    arm()
+    status('live')
+  }
+  function refresh() {
+    if (request || stopped || !online()) return
+    clearTimeout(poll)
+    const after = head?.seq ?? 0
+    const controller = new AbortController()
+    request = controller
+    const limit = setTimeout(() => controller.abort(), head ? 4300 : 10000)
+    Promise.resolve()
+      .then(() => fetchScore(after, controller.signal))
+      .then((data) => {
+        if (stopped || controller.signal.aborted || !online()) return
+        const { balls, ...snapshot } = data
+        // A slower fallback response must never roll a recovered socket back.
+        if (snapshot.seq < seq || (head && snapshot.seq === head.seq && !backingUp)) return
+        const start = Math.max(after, snapshot.startSeq - 1)
+        if (balls.length !== snapshot.seq - start || balls.some((b, i) => b.seq !== start + i + 1))
+          throw Error('Incomplete catch-up')
+        head = snapshot
+        seq = snapshot.seq
+        emit({ type: 'snapshot', match: head, balls, after: start })
+        if (backingUp) status('polling')
+        if (!ws && !reconnect) connect()
+      })
+      .catch(() => {
+        if (stopped || !online() || (head && !backingUp)) return
+        backingUp = true
+        status(head ? 'reconnecting' : 'error')
+      })
+      .finally(() => {
+        clearTimeout(limit)
+        if (request !== controller) return
+        request = null
+        if (!stopped && online() && backingUp) poll = setTimeout(refresh, 1250)
+      })
+  }
+  function connect() {
+    reconnect = null
+    if (stopped || !online()) return
+    if (!head) return refresh()
+    drop()
+    syncing = true
+    missed = 0
+    let socketSeq = seq
+    try {
+      ws = open(seq)
+    } catch {
+      retry()
+      arm()
+      return
+    }
+    arm()
+    ws.onopen = () => identify(token())
+    ws.onmessage = (e) => {
+      let m
+      try {
+        m = JSON.parse(e.data)
+      } catch {
+        return stale()
+      }
+      if (m.type === 'ball') {
+        if (m.seq <= seq) return
+        if (m.seq !== seq + 1) return stale()
+        seq = m.seq
+        if (syncing) missed++
+        emit(m)
+      } else if (m.type === 'scoreboard') {
+        if (m.match.seq > seq) return stale()
+        if (m.match.seq === seq) {
+          const advanced = m.match.seq > socketSeq
+          socketSeq = m.match.seq
+          head = m.match
+          emit(m)
+          if (advanced || (syncing && !backingUp) || head.status === 'paused') healthy()
+        }
+        if (syncing && m.caughtUp !== undefined) {
+          syncing = false
+          emit({ type: 'connected', missed })
+        }
+      } else if (m.type === 'commentary' || m.type === 'innings_summary' || !syncing) {
+        emit(m)
+      }
+    }
+    ws.onclose = (e) => {
+      if (e.code === 4001) {
+        head = null
+        seq = 0
+        request?.abort()
+        request = null
+      }
+      if (!online()) return
+      status('reconnecting')
+      backingUp = true
+      retry()
+      refresh()
+    }
+    ws.onerror = () => ws?.close()
+  }
+  function identify(value) {
+    if (ws?.readyState === 1 && value !== undefined)
+      ws.send(JSON.stringify({ type: 'auth', token: value }))
+  }
+  function resume() {
+    if (stopped || !online()) return
+    if (!ws || Date.now() - lastProgress >= staleMs()) stale()
+  }
+  function stop() {
+    stopped = true
+    clearTimeout(watch)
+    clearTimeout(reconnect)
+    clearTimeout(poll)
+    request?.abort()
+    drop()
+  }
+  if (online()) connect()
+  else status('offline')
+  return { identify, resume, stop }
+}

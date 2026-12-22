@@ -260,10 +260,22 @@ export async function postgres(config) {
           offset - 1,
         )
       )?.game,
-    games: async (id, before) =>
-      (
-        await all('SELECT info FROM kb_games WHERE game<$1 ORDER BY game DESC LIMIT 12', before)
-      ).map((r) => r.info),
+    games: async (id, before) => {
+      // Older deployments used long wicket names and did not persist the
+      // innings. The last recorded ball also disambiguates a partial chase.
+      const rows = await all(
+        `SELECT g.info, (b.payload->>'innings')::int AS innings FROM kb_games g
+         LEFT JOIN kb_balls b ON b.seq=(g.info->>'lastSeq')::int
+         WHERE g.game<$1 ORDER BY g.game DESC LIMIT 12`,
+        before,
+      )
+      return rows.map(({ info, innings }) => ({
+        ...info,
+        innings: info.innings ?? innings ?? (info.completed ? 2 : 1),
+        mumWickets: info.mumWickets ?? info.mumbaiWickets,
+        delWickets: info.delWickets ?? info.delhiWickets,
+      }))
+    },
     mine: (id, uid) =>
       all('SELECT * FROM kb_picks WHERE user_id=$1 ORDER BY id DESC LIMIT 50', uid),
     votes: (id, game, innings, over) =>
@@ -317,15 +329,16 @@ export async function postgres(config) {
       endedAt: rows.at(-1).ts,
       mumbai: 0,
       delhi: 0,
-      mumbaiWickets: 0,
-      delhiWickets: 0,
+      innings: rows.at(-1).innings,
+      mumWickets: 0,
+      delWickets: 0,
       boundaries: 0,
       completed: Number(finished),
     }
     for (const b of rows) {
       const t = b.innings === 1 ? 'mumbai' : 'delhi'
       info[t] += b.total_runs
-      info[t + 'Wickets'] += b.wicket
+      info[b.innings === 1 ? 'mumWickets' : 'delWickets'] += b.wicket
       if (b.runs_bat === 4 || b.runs_bat === 6) info.boundaries++
     }
     await q(
