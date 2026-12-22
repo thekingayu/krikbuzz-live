@@ -75,6 +75,7 @@ try {
   for (const [i, group] of groups.entries()) {
     const ws = new WebSocket(
       urls[i % 2].replace('http', 'ws') + '/ws?matchId=demo&since=' + head.seq,
+      { perMessageDeflate: i % 4 < 2 },
     )
     sockets.push(ws)
     ws.on('open', () => ws.send(JSON.stringify({ type: 'auth', token })))
@@ -89,6 +90,8 @@ try {
     })
   }
   await wait(() => groups.every((g) => g.ready))
+  for (const [i, ws] of sockets.entries())
+    assert.equal(ws.extensions.includes('permessage-deflate'), i % 4 < 2)
   await call(1, path + '/chat', { text: 'What a hit!' }, token, 201)
   await control('start')
   await wait(() =>

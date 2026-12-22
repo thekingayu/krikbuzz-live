@@ -3,26 +3,30 @@ import { log } from './config.js'
 
 export function replayGate(since, send) {
   let last = since,
-    buffer = []
-  const direct = (raw, event) => {
+    buffer = [],
+    through = 0
+  const direct = (raw, event, batch) => {
+    if (batch && batch <= through) return false
     if (event.type === 'ball') {
-      if (event.seq <= last) return
+      if (event.seq <= last) return false
       if (event.seq !== last + 1) throw Error('Sequence gap')
       last = event.seq
     }
-    send(raw)
+    return send(raw, event.type) !== false
   }
   return {
-    live(raw, event) {
-      if (buffer) buffer.push([raw, event])
-      else direct(raw, event)
+    live(raw, event, batch) {
+      if (!buffer) return direct(raw, event, batch)
+      buffer.push([raw, event, batch])
+      return false
     },
     replay(ball) {
       const event = { type: 'ball', ...ball }
       direct(JSON.stringify(event), event)
     },
-    flush() {
-      for (const [raw, event] of buffer) direct(raw, event)
+    flush(snapshotBatch = 0) {
+      through = snapshotBatch
+      for (const [raw, event, batch] of buffer) direct(raw, event, batch)
       buffer = null
       return last
     },
@@ -30,7 +34,19 @@ export function replayGate(since, send) {
 }
 
 export function createHub(server, repo, authenticate, origins) {
-  const wss = new WebSocketServer({ noServer: true, maxPayload: 4096, perMessageDeflate: false })
+  // Compress only public scoreboards. Small events go straight onto the wire
+  // and no compression dictionary is shared between messages.
+  const wss = new WebSocketServer({
+    noServer: true,
+    maxPayload: 4096,
+    perMessageDeflate: {
+      serverNoContextTakeover: true,
+      clientNoContextTakeover: true,
+      threshold: 1024,
+      concurrencyLimit: 8,
+      zlibDeflateOptions: { level: 2, memLevel: 5 },
+    },
+  })
   const channels = new Map()
   const counters = { balls: 0, deliveries: 0, lastLatencyMs: 0, maxLatencyMs: 0, dropped: 0 }
   const timings = []
@@ -66,14 +82,15 @@ export function createHub(server, repo, authenticate, origins) {
     ws.alive = true
     const group = channels.get(id) || new Set()
     channels.set(id, group)
-    const send = (raw) => {
-      if (ws.readyState !== WebSocket.OPEN) return
+    const send = (raw, type) => {
+      if (ws.readyState !== WebSocket.OPEN) return false
       if (ws.bufferedAmount > 2 ** 20) {
         counters.dropped++
         ws.terminate()
-        return
+        return false
       }
-      ws.send(raw)
+      ws.send(raw, { compress: type === 'scoreboard' })
+      return true
     }
     const gate = replayGate(since, send)
     ws.gate = gate
@@ -96,7 +113,9 @@ export function createHub(server, repo, authenticate, origins) {
         ws.uid = null
       }
     })
-    const initial = await repo.snapshot(id)
+    const { snapshot: initial, through } = repo.connectionHead
+      ? await repo.connectionHead(id)
+      : { snapshot: await repo.snapshot(id) }
     const head = initial.seq
     if (since > head) {
       ws.close(4001, 'Reset cursor')
@@ -118,30 +137,34 @@ export function createHub(server, repo, authenticate, origins) {
           return setImmediate(drain)
         }
         const snapshot = cursor === since ? initial : await repo.snapshot(id)
-        const seq = gate.flush()
-        send(JSON.stringify({ type: 'scoreboard', caughtUp: seq - since, match: snapshot }))
+        const seq = gate.flush(through)
+        send(
+          JSON.stringify({ type: 'scoreboard', caughtUp: seq - since, match: snapshot }),
+          'scoreboard',
+        )
       } catch {
         ws.terminate()
       }
     }
     drain()
   }
-  function receive(id, raw, event) {
+  function receive(id, raw, event, batch) {
     const group = channels.get(id)
+    let sent = 0
     for (const ws of group || []) {
       if (event.type === 'prediction_result' && ws.uid !== event.user_id) continue
       try {
-        ws.gate.live(raw, event)
+        if (ws.gate.live(raw, event, batch)) sent++
       } catch {
         ws.terminate()
       }
     }
-    if (event.type === 'ball') {
+    if (event.type === 'ball' && sent) {
       const latency = Date.now() - event.ts
       counters.lastLatencyMs = latency
       counters.maxLatencyMs = Math.max(latency, counters.maxLatencyMs)
       counters.balls++
-      counters.deliveries += group?.size || 0
+      counters.deliveries += sent
       timings.push(latency)
       if (timings.length > 500) timings.shift()
       if (latency >= 1000) log('ball.slow', { seq: event.seq, latency })

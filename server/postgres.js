@@ -142,14 +142,21 @@ export async function postgres(config) {
   }
   const gameRows = async (game, q = all) =>
     (await q('SELECT payload FROM kb_balls WHERE game=$1 ORDER BY seq', game)).map((r) => r.payload)
-  // Coalesce simultaneous socket opens into one read without caching old snapshots.
+  // Read the snapshot and journal watermark in one Postgres statement. When a
+  // worker wakes after being idle it can skip events already in this snapshot.
+  // Never share an unfinished read across a new journal delivery.
   let inFlight
-  const snapshot = () =>
-    (inFlight ||= one("SELECT snapshot FROM kb_state WHERE id='demo'")
-      .then((row) => row.snapshot)
-      .finally(() => {
-        inFlight = null
-      }))
+  const connectionHead = () => {
+    if (inFlight) return inFlight
+    const pending = one(
+      `SELECT snapshot, (SELECT coalesce(max(id),0) FROM kb_events) AS through
+       FROM kb_state WHERE id='demo'`,
+    ).finally(() => {
+      if (inFlight === pending) inFlight = null
+    })
+    return (inFlight = pending)
+  }
+  const snapshot = async () => (await connectionHead()).snapshot
   const history = async (id, since = 0, limit = 5000) =>
     (
       await all('SELECT payload FROM kb_balls WHERE seq>$1 ORDER BY seq LIMIT $2', since, limit)
@@ -227,6 +234,7 @@ export async function postgres(config) {
     account,
     history,
     snapshot,
+    connectionHead,
     replay,
     leaderboard,
     predict,
@@ -487,7 +495,8 @@ export async function postgres(config) {
       )
       if (stopped) return
       for (const batch of batches) {
-        for (const e of batch.events) receive('demo', JSON.stringify(e), e)
+        inFlight = null
+        for (const e of batch.events) receive('demo', JSON.stringify(e), e, batch.id)
         cursor = batch.id
       }
     })().finally(() => {

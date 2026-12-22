@@ -81,6 +81,18 @@ it('replays before live messages, suppresses duplicates and rejects sequence gap
   expect(out).toEqual([4, 5, 6, 7])
   expect(() => live(9)).toThrow('gap')
 })
+it('skips stale journal batches after an idle worker wakes without skipping replay', () => {
+  const out = []
+  const gate = replayGate(7, (raw) => out.push(raw))
+  gate.live('old score', { type: 'scoreboard' }, 40)
+  gate.live('old ball', { type: 'ball', seq: 8 }, 41)
+  gate.live('new ball', { type: 'ball', seq: 9 }, 42)
+  gate.replay({ seq: 8 })
+  expect(gate.flush(41)).toBe(9)
+  expect(gate.live('late old score', { type: 'scoreboard' }, 41)).toBe(false)
+  expect(gate.live('live score', { type: 'scoreboard' }, 42)).toBe(true)
+  expect(out).toEqual(['{"type":"ball","seq":8}', 'new ball', 'live score'])
+})
 it('keeps ordinary cricket banter and catches disguised abuse and spam', () => {
   for (const t of ['what a hit', 'kill it', 'bowler got smashed', 'kya shot hai'])
     expect(localModerate(t).allowed).toBe(true)

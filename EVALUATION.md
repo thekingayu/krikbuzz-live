@@ -38,17 +38,17 @@ Open History, select an earlier game and follow its Analytics, Players and Ask l
 
 ## Measured locally
 
-The clean installation, production build, automated suite and accelerated traffic check used Node 24.18.0. The other samples used Node 20.20.2 before the runtime change. All socket latency values below measure receipt on local sockets from the delivery timestamp. Public network and device latencies will differ. Match length varies because the simulator randomizes deliveries.
+The clean installation, production build, automated suite, accelerated traffic check, Postgres and load tests used Node 24.18.0. The other samples used Node 20.20.2 before the runtime change. All socket latency values below measure receipt on local sockets from the delivery timestamp. Public network and device latencies will differ. Match length varies because the simulator randomizes deliveries.
 
 | Check | Result |
 | --- | --- |
-| `npm test` | 45 tests passed across nine files, including the [Vercel preview checks](test/vercel.test.js) |
+| `npm test` | 46 tests passed across nine files, including the [Vercel preview checks](test/vercel.test.js) |
 | `npm run build` | Production build passed with ten page URLs plus the root document |
 | `npm run test:gemini` | Four real checks passed in one run with Gemini 3.5 Flash-Lite. Commentary 2,398 ms, grounded answer 1,027 ms, accepted chat 1,033 ms, denied chat 663 ms. The blocked message returned 422 and never appeared in storage. Separate runs saw intermittent Google 503 errors and timeouts. In these cases the local response remains available and the real API test reports a failed check. |
-| `npm run loadtest` against the running preview | 50 clients × 8 consecutive balls, 400 of 400 received, maximum 40 ms |
+| `npm run loadtest` against the local server | 50 clients × 8 consecutive balls, 400 of 400 received, maximum upper bound 16 ms |
 | `npm run reconnect` | Ordered replay and live continuation, sequences 4484 through 4488 |
-| `npm run test:traffic` | 50 clients, 12,850 deliveries, two innings and one rollover, maximum latency 47 ms, largest delivery interval 133 ms at accelerated speed |
-| `npm run test:postgres` | Two app instances, 50 sockets and 500 deliveries. Maximum latency 206 ms. A token issued by one instance survived a restart. Chat, picks and results reached both servers. |
+| `npm run test:traffic` | 50 clients, 11,600 deliveries, two innings and one rollover, maximum latency 49 ms, largest delivery interval 131 ms at accelerated speed |
+| `npm run test:postgres` | Two app instances, 50 sockets and 500 deliveries. Maximum latency 100 ms. Half the clients negotiated compression and half used standard frames. A token issued by one instance survived a restart. Chat, picks and results reached both servers. |
 | `npm run test:redis` | 25 clients per process, 500 of 500 received, maximum 8 ms. All clients saw chat. After stopping the leader, 25 surviving clients received the next sequence within 1,754 ms |
 | Offline browser reload | Test server stopped at 100/5 after 9.1 overs. The saved view reopened. Offline Ask returned 10.91 runs per over and 10 sixes, matching the fixture. |
 | Replay browser check | Selected a saved wicket after changing filters. Playback returned to 16/1 at 2.0 overs and focused the keyboard slider. |
@@ -57,7 +57,7 @@ The Redis run used a temporary Redis 6.0.16 server on the same computer. The Com
 
 ## Before a public evaluation
 
-- Keep a fresh production database on a durable local volume. Use a single machine with the supplied SQLite configuration. Configure a unique admin password and JWT secret before starting. Changing the bootstrap email alone does not remove a previous admin. Keep the JWT and VAPID keys stable across restarts and replicas.
+- Vercel production uses a shared Neon Postgres database. For a standalone SQLite deployment, keep the database on a durable volume attached to a single machine. Configure a unique admin password and JWT secret before starting. Changing the bootstrap email alone does not remove a previous admin. Keep the JWT and VAPID keys stable across restarts and replicas.
 - Set `GEMINI_API_KEY` on the server to enable Gemini. Confirm the configured model is accessible and observe the admin request counters during commentary, a question and chat. Real model checks used a user-confirmed free-tier project. The portable source uses local templates, statistics and moderation rules until a key is provided. Provider availability and free-tier quotas vary. Local moderation can miss subtle abuse.
 - Terminate TLS, forward WebSocket upgrades, preserve the public Host, and use the correct proxy trust settings. Keep one simulator active, disable idle suspension and expose only the web listener. Restrict Redis and database access. Configure backups and monitor disk growth as the match history accumulates.
 - Visit `/api/health` and `/api/matches/demo`. Set `BASE_URL` in the test process to the HTTPS origin without a trailing slash. Run `npm run loadtest` and `npm run reconnect` from a clock-synchronized machine. The scripts derive the WebSocket URL automatically.

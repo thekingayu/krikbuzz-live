@@ -160,9 +160,12 @@ export function useLive(onEvent) {
             if (syncing) missed++
             setBalls((a) => [...a.filter((b) => b.game === m.game), m].slice(-600))
           } else if (m.type === 'scoreboard') {
-            if (m.match.seq < lastSeq.current) return
-            setMatch(m.match)
-            setBalls((a) => a.filter((b) => b.game === m.match.game))
+            // A live ball can overtake the final replay snapshot. Keep the
+            // newer score and still acknowledge the end of catch-up.
+            if (m.match.seq >= lastSeq.current) {
+              setMatch(m.match)
+              setBalls((a) => a.filter((b) => b.game === m.match.game))
+            }
             if (syncing && m.caughtUp !== undefined) {
               syncing = false
               attempt = 0
