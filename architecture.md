@@ -249,7 +249,7 @@ Redis pub/sub is transient. If publication fails, SQLite retains committed rows.
 
 ### What the measurements mean
 
-`GET /api/metrics` reports connected clients, delivery counters, slow-client drops and latency measured from the delivery timestamp through local dispatch. The 95th percentile uses the latest 500 samples on that process. [The load script](scripts/loadtest.js) instead timestamps receipt at each client. Clock synchronization matters when running it remotely.
+`GET /api/metrics` reports connected clients, delivery counters, slow-client drops and latency measured from the delivery timestamp through local dispatch. The 95th percentile uses the latest 500 samples on that process. [The load script](scripts/loadtest.js) instead timestamps receipt at each client. Remote checks query the server clock five times and report a conservative upper bound on delivery time.
 
 | Failure or stress case | How to check it | Expected observation |
 | --- | --- | --- |

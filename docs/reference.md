@@ -56,6 +56,7 @@ Copy [`.env.example`](../.env.example) to `.env` only when overriding defaults. 
 | VAPID_SUBJECT | mailto: plus admin email | Contact URI for Web Push |
 | BASE_URL | http://127.0.0.1:3000 | Optional test-script endpoint. The scripts also respect PORT |
 | CLIENTS / BALLS | 50 / 8 | Load-test sample |
+| CONNECT_INTERVAL_MS | 0 | Optional interval between socket opens on constrained networks. Timing only begins once all clients are connected. |
 
 The admin pause state, last ball, break deadline and game survive restarts. A restart restores the configured interval. Reset creates a fresh game immediately, leaving sequence numbers and archived records intact. A pick for an over that never starts receives no points.
 
@@ -129,7 +130,7 @@ The first delivery of an over, even a wide, closes picks for that over. A transa
 
 ## Test and deploy
 
-The full [evaluation guide](../EVALUATION.md) includes measured results and device checks. From the project root, run the suite with a separate temporary database. Start the app in one terminal and run the two socket checks from another. Use a synchronized clock on a remote load generator. The load and reconnect scripts require the simulator to be running.
+The full [evaluation guide](../EVALUATION.md) includes measured results and device checks. From the project root, run the suite with a separate temporary database. Start the app in one terminal and run the two socket checks from another. For remote runs the load generator samples the server clock five times, bounds the time offset by the request round trips and checks the conservative latency upper bound. A slow network can widen this bound. The load and reconnect scripts require the simulator to be running.
 
 ```sh
 npm test

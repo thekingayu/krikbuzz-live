@@ -63,6 +63,8 @@ export async function postgres(config) {
     max: 5,
     idleTimeoutMillis: 25000,
     connectionTimeoutMillis: 10000,
+    query_timeout: 6000,
+    keepAlive: true,
     allowExitOnIdle: true,
   })
   pool.on('error', (e) => log('postgres.pool', { code: e.code }))

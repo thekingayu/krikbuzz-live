@@ -66,7 +66,7 @@ export async function createApp(config = settings(), auto = true) {
     },
     optional,
   )
-  const metrics = () => ({ ...hub.metrics(), leader: bus.leads() })
+  const metrics = () => ({ ...hub.metrics(), leader: bus.leads(), serverTime: Date.now() })
   app.get('/api/health', (req, res) => res.json({ status: 'ok' }))
   app.get('/api/metrics', (req, res) => res.json(metrics()))
   app.get('/api/auth/key', limit(60, 60000), async (req, res) => res.json(await exchange.issue()))
