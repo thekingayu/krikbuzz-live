@@ -1,0 +1,126 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { randomUUID } from 'node:crypto'
+import WebSocket from 'ws'
+import { createPreview } from '../server/vercel.js'
+import { protectLogin } from '../client/password.js'
+
+const database = process.env.TEST_DATABASE_URL
+if (!database || !['127.0.0.1', 'localhost'].includes(new URL(database).hostname))
+  throw Error('Use TEST_DATABASE_URL with an isolated, local test Postgres instance')
+const env = { DATABASE_URL: database, BALL_INTERVAL_MS: '250', ADMIN_PASSWORD: randomUUID() }
+const servers = [],
+  urls = [],
+  sockets = []
+const fields = {
+  email: randomUUID() + '@example.test',
+  password: randomUUID(),
+  name: 'Match tester',
+}
+const call = async (i, path, data, token, status = 200) => {
+  const response = await fetch(urls[i] + '/api/' + path, {
+    method: data ? 'POST' : 'GET',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: 'Bearer ' + token } : {}),
+    },
+    body: data ? JSON.stringify(data) : undefined,
+    signal: AbortSignal.timeout(12000),
+  })
+  const json = await response.json()
+  assert.equal(response.status, status, path + ' ' + (json.error || response.status))
+  return json
+}
+const path = 'matches/demo'
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const wait = async (test, ms = 12000) => {
+  const until = Date.now() + ms
+  while (!test()) {
+    if (Date.now() >= until) throw Error('Timed out waiting for live events')
+    await sleep(35)
+  }
+}
+async function boot(i) {
+  const server = await createPreview(env)
+  servers[i] = server
+  server.server.listen(0, '127.0.0.1')
+  await once(server.server, 'listening')
+  urls[i] = 'http://127.0.0.1:' + server.server.address().port
+}
+try {
+  await Promise.all([boot(0), boot(1)])
+  const key = await call(0, 'auth/key')
+  const signup = await call(1, 'auth/signup', await protectLogin(fields, 'signup', key), null, 201)
+  const result = await call(
+    0,
+    'auth/login',
+    await protectLogin(fields, 'login', await call(1, 'auth/key')),
+  )
+  assert.equal(signup.user.id, result.user.id)
+  const { token } = result
+  assert.equal((await call(1, 'auth/me', null, token)).email, fields.email)
+  const admin = await call(0, 'auth/login', {
+    email: 'admin@krikbuzz.live',
+    password: env.ADMIN_PASSWORD,
+  })
+  const control = async (action) => call(1, path + '/simulate', { action }, admin.token)
+  await control('reset')
+  await control('pause')
+  const head = await call(0, path)
+  const guess = { innings: 1, over: 0, bucket: '6-10' }
+  await call(0, path + '/predictions', guess, token, 201)
+  await call(1, path + '/predictions', guess, token, 409)
+  const groups = Array.from({ length: 50 }, () => ({ balls: [], events: [], ready: false }))
+  let worst = 0
+  for (const [i, group] of groups.entries()) {
+    const ws = new WebSocket(
+      urls[i % 2].replace('http', 'ws') + '/ws?matchId=demo&since=' + head.seq,
+    )
+    sockets.push(ws)
+    ws.on('open', () => ws.send(JSON.stringify({ type: 'auth', token })))
+    ws.on('message', (raw) => {
+      const e = JSON.parse(raw)
+      if (e.type === 'scoreboard' && e.caughtUp !== undefined) group.ready = true
+      if (e.type === 'ball') {
+        group.balls.push(e.seq)
+        worst = Math.max(worst, Date.now() - e.ts)
+      }
+      group.events.push(e.type)
+    })
+  }
+  await wait(() => groups.every((g) => g.ready))
+  await call(1, path + '/chat', { text: 'What a hit!' }, token, 201)
+  await control('start')
+  await wait(() =>
+    groups.every(
+      (g) =>
+        g.balls.length >= 10 && g.events.includes('prediction_result') && g.events.includes('chat'),
+    ),
+  )
+  for (const g of groups)
+    assert.deepEqual(
+      g.balls.slice(0, 10),
+      Array.from({ length: 10 }, (_, i) => head.seq + 1 + i),
+    )
+  assert(worst < 1000)
+  assert.equal((await call(1, path + '/predictions', null, token))[0].scored, 1)
+  assert((await call(0, path + '/ask', { question: 'Who is the top scorer?' })).answer)
+  assert.equal((await call(0, path + '/balls?since=' + head.seq)).balls[0].seq, head.seq + 1)
+  await call(0, path + '/leaderboard')
+  await call(1, path + '/poll?innings=1&over=0')
+  for (const ws of sockets) ws.terminate()
+  await Promise.all(servers.map((s) => s.close()))
+  await boot(0)
+  assert.equal((await call(0, 'auth/me', null, token)).id, result.user.id)
+  assert((await call(0, path)).seq >= head.seq + 10)
+  console.log({
+    connections: groups.length,
+    deliveries: 500,
+    worstMs: worst,
+    crossInstanceAuth: true,
+    restart: true,
+  })
+} finally {
+  for (const ws of sockets) ws.terminate()
+  await Promise.all(servers.map((s) => s.close()))
+}

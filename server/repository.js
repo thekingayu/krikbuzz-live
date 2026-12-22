@@ -24,6 +24,7 @@ export function repository(config) {
     const v = one('SELECT value FROM settings WHERE key=?', key)
     if (v) return JSON.parse(v.value)
     const data = make()
+    if (data == null) return null
     run('INSERT INTO settings VALUES(?,?)', key, JSON.stringify(data))
     return data
   })
@@ -101,7 +102,11 @@ export function repository(config) {
     return one('SELECT * FROM predictions WHERE id=?', added.lastInsertRowid)
   })
   const mine = (id, uid) =>
-    all('SELECT * FROM predictions WHERE match_id=? AND user_id=? ORDER BY id DESC LIMIT 50', id, uid)
+    all(
+      'SELECT * FROM predictions WHERE match_id=? AND user_id=? ORDER BY id DESC LIMIT 50',
+      id,
+      uid,
+    )
   function settle(m, b, runs) {
     const picks = all(
       'SELECT * FROM predictions WHERE match_id=? AND game=? AND innings=? AND "over"=? AND scored=0',
@@ -112,7 +117,12 @@ export function repository(config) {
     )
     return picks.map((p) => {
       const score = points(p.bucket, runs)
-      run('UPDATE predictions SET scored=1,points=?,runs=? WHERE id=? AND scored=0', score, runs, p.id)
+      run(
+        'UPDATE predictions SET scored=1,points=?,runs=? WHERE id=? AND scored=0',
+        score,
+        runs,
+        p.id,
+      )
       return { ...p, scored: 1, points: score, runs }
     })
   }
@@ -260,6 +270,16 @@ export function repository(config) {
   }
   return {
     reserveModel,
+    issueChallenge(challenge) {
+      run('DELETE FROM login_challenges WHERE expires<?', Date.now())
+      run('INSERT INTO login_challenges VALUES(?,?)', challenge, Date.now() + 90000)
+    },
+    consumeChallenge(challenge) {
+      return (
+        run('DELETE FROM login_challenges WHERE nonce=? AND expires>?', challenge, Date.now())
+          .changes === 1
+      )
+    },
     previousGame: (id, before, offset) =>
       one(
         'SELECT game FROM innings_summaries WHERE match_id=? AND innings=2 AND game<? ORDER BY game DESC LIMIT 1 OFFSET ?',

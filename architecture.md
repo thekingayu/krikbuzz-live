@@ -2,9 +2,28 @@
 
 [Home](README.md) · [Judging guide](EVALUATION.md) · [HTTP and WebSocket reference](docs/reference.md#http-and-websocket-contract) · [Deployment](docs/reference.md#test-and-deploy)
 
-A fan can miss several deliveries, switch pages and still resume the same chase. The key is a **durable sequence per match**. SQLite records the order, WebSockets carry the live events, and the browser remembers the last delivery it applied.
+A fan can miss several deliveries, switch pages and still resume the same chase. The key is a **durable sequence per match**. Postgres in production or SQLite locally records the order, WebSockets carry the live events, and the browser remembers the last delivery it applied.
 
 [System](#system-map) · [Scoring](#one-delivery) · [Replay](#reconnect-and-replay) · [Storage](#data-model) · [Predictions](#predictions) · [AI](#ask-the-match) · [Redis](#two-processes-with-redis) · [Scale](#at-100000-fans)
+
+## Hosted deployment
+
+[The deployed match](https://krikbuzz-live-delta.vercel.app/live) uses [a Postgres repository](server/postgres.js). Each Vercel instance handles HTTP and WebSocket traffic. All instances use the same account records, signing keys, predictions, chat, scores and replay history.
+
+```mermaid
+flowchart TB
+    Fans[Phones and browsers] --> A[Vercel instance A]
+    Fans --> B[Vercel instance B]
+    A <--> DB[(Neon Postgres)]
+    B <--> DB
+    DB --> Journal[Committed events]
+    Journal --> A
+    Journal --> B
+```
+
+A transaction claims the due match row with `FOR UPDATE SKIP LOCKED`. Only the winner advances the sequence, settles due predictions and records the new state and events. Each gateway checks the short-lived event log every 150 ms while it has viewers. Optional Redis notifications can wake that check sooner. Gateways share one read across simultaneous socket opens. The two-minute journal is separate from the persistent ball history used for replay.
+
+Fan passwords are salted with bcrypt in a worker thread. The browser requests a public key and a one-time challenge, then encrypts the password with Web Crypto RSA-OAEP before sending it over HTTPS. The server binds the encrypted value to the email, challenge and action. A challenge expires in 90 seconds and can be consumed only once. The original JSON API remains available for contract clients. Never log request bodies or reuse the demo credentials.
 
 ## System map
 
@@ -40,7 +59,7 @@ flowchart TB
     class AI,Push optional
 ```
 
-A single Node process is enough to run the demo. [Express](server/app.js) serves the Vite build, handles HTTP and attaches the socket hub to the same listener. Ten page URLs share the React session during normal navigation. [Route definitions](shared/pages.js), [build entries](vite.config.js) and [client state](client/live.js) keep direct loads and internal navigation consistent.
+For local development a single Node process is enough to run the demo. [Express](server/app.js) serves the Vite build, handles HTTP and attaches the socket hub to the same listener. Ten page URLs share the React session during normal navigation. [Route definitions](shared/pages.js), [build entries](vite.config.js) and [client state](client/live.js) keep direct loads and internal navigation consistent.
 
 | Boundary | Responsible code | Contract |
 | --- | --- | --- |

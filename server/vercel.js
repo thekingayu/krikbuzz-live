@@ -16,17 +16,21 @@ function restoreRoute(req, socket) {
 
 export async function createPreview(env = process.env) {
   const password = env.ADMIN_PASSWORD
+  const database = env.DATABASE_URL || env.POSTGRES_URL
+  if (env.VERCEL_ENV === 'production' && !database)
+    throw Error('Production requires shared Postgres')
   const config = settings({
     ...env,
-    // A Function has no durable local disk. An isolated database must not share
-    // user IDs, JWT signing keys or a Redis channel with other instances.
+    // Only isolated development previews may use a temporary database.
     DB_PATH: ':memory:',
-    REDIS_URL: undefined,
-    JWT_SECRET: undefined,
+    REDIS_URL: database ? env.REDIS_URL : undefined,
+    JWT_SECRET: database ? env.JWT_SECRET : undefined,
     TRUST_PROXY_HOPS: '1',
     ADMIN_PASSWORD:
       password && password !== 'Admin@12345' ? password : randomBytes(32).toString('hex'),
   })
+  config.database = database
+  config.explicitAdmin = Boolean(password && password !== 'Admin@12345')
   const runtime = await createApp(config)
   runtime.server.prependListener('request', (req) => restoreRoute(req, false))
   runtime.server.prependListener('upgrade', (req) => restoreRoute(req, true))

@@ -1,23 +1,44 @@
 import React, { useState, useEffect } from 'react'
-import { LogOut, Download, Settings, Shield, Activity, Bell, Play, Pause, RotateCcw } from 'lucide-react'
+import {
+  LogOut,
+  Download,
+  Settings,
+  Shield,
+  Activity,
+  Bell,
+  Play,
+  Pause,
+  RotateCcw,
+  Eye,
+  EyeOff,
+} from 'lucide-react'
+import { protectLogin } from './password'
 import { api, alerts, read, useResource, path } from './live'
 import { Heading, Modal, Resource } from './common'
 
 export function Login({ finish, close }) {
   const [signup, setSignup] = useState(false),
+    [showPassword, setShowPassword] = useState(false),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false)
+  const challenge = React.useRef()
+  useEffect(() => {
+    const issued = Date.now()
+    challenge.current = { issued, request: api('/auth/key').catch(() => null) }
+  }, [])
   async function submit(e) {
     e.preventDefault()
+    if (busy) return
     setBusy(true)
     setError('')
     try {
-      finish(
-        await api(
-          '/auth/' + (signup ? 'signup' : 'login'),
-          Object.fromEntries(new FormData(e.currentTarget)),
-        ),
-      )
+      const action = signup ? 'signup' : 'login'
+      const fields = Object.fromEntries(new FormData(e.currentTarget))
+      const pending = challenge.current
+      challenge.current = null
+      const cached = pending && Date.now() - pending.issued < 60000 ? await pending.request : null
+      const key = cached || (await api('/auth/key'))
+      finish(await api('/auth/' + action, await protectLogin(fields, action, key)))
     } catch (e) {
       setError(e.message)
     } finally {
@@ -26,7 +47,7 @@ export function Login({ finish, close }) {
   }
   return (
     <Modal title={signup ? 'Create an account' : 'Log in to Krikbuzz'} close={close}>
-      <form className="auth" onSubmit={submit}>
+      <form className="auth" onSubmit={submit} aria-busy={busy}>
         <p className="muted">Join the chat, predict overs and climb the leaderboard.</p>
         {signup && (
           <label>
@@ -36,19 +57,37 @@ export function Login({ finish, close }) {
         )}
         <label>
           Email address
-          <input type="email" name="email" autoComplete="email" required placeholder="you@example.com" />
-        </label>
-        <label>
-          Password
           <input
-            type="password"
-            name="password"
+            type="email"
+            name="email"
+            autoComplete="email"
             required
-            minLength="8"
-            autoComplete={signup ? 'new-password' : 'current-password'}
-            placeholder="8 or more characters"
+            placeholder="you@example.com"
           />
         </label>
+        <div>
+          <label htmlFor="account-password">Password</label>
+          <div className="password-field">
+            <input
+              id="account-password"
+              type={showPassword ? 'text' : 'password'}
+              name="password"
+              required
+              minLength="8"
+              autoComplete={signup ? 'new-password' : 'current-password'}
+              placeholder="8 or more characters"
+            />
+            <button
+              className="reveal-password"
+              type="button"
+              aria-label={showPassword ? 'Hide password' : 'Show password'}
+              aria-controls="account-password"
+              onClick={() => setShowPassword((v) => !v)}
+            >
+              {showPassword ? <EyeOff size={19} aria-hidden /> : <Eye size={19} aria-hidden />}
+            </button>
+          </div>
+        </div>
         {error && (
           <p className="error" role="alert">
             {error}
@@ -60,8 +99,10 @@ export function Login({ finish, close }) {
         <button
           className="text-action justify-center"
           type="button"
+          disabled={busy}
           onClick={() => {
             setError('')
+            setShowPassword(false)
             setSignup(!signup)
           }}
         >
@@ -184,7 +225,10 @@ export function Admin({ m, notify }) {
     <section className="panel admin">
       <Heading icon={Settings}>Simulator controls</Heading>
       <div className="flex flex-wrap gap-2 pb-4">
-        <button className="primary" onClick={() => control(m.status === 'paused' ? 'start' : 'pause')}>
+        <button
+          className="primary"
+          onClick={() => control(m.status === 'paused' ? 'start' : 'pause')}
+        >
           {m.status === 'paused' ? (
             <>
               <Play size={16} />
@@ -197,7 +241,10 @@ export function Admin({ m, notify }) {
             </>
           )}
         </button>
-        <button className="secondary" onClick={() => (confirm ? control('reset') : setConfirm(true))}>
+        <button
+          className="secondary"
+          onClick={() => (confirm ? control('reset') : setConfirm(true))}
+        >
           <RotateCcw size={16} />
           {confirm ? 'Confirm new game' : 'Reset'}
         </button>
@@ -314,7 +361,8 @@ export async function shareScore(m, notify) {
   })
   ctx.font = 'bold 32px Arial'
   ctx.fillText(
-    s.result || 'Run rate ' + s.runRate.toFixed(2) + (s.target ? '    •    Target ' + s.target : ''),
+    s.result ||
+      'Run rate ' + s.runRate.toFixed(2) + (s.target ? '    •    Target ' + s.target : ''),
     65,
     560,
   )

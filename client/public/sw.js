@@ -1,4 +1,4 @@
-const version = 'krikbuzz-v2'
+const version = 'krikbuzz-v3'
 self.addEventListener('install', (e) =>
   e.waitUntil(
     (async () => {

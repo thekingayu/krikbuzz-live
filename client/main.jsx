@@ -71,6 +71,7 @@ function App() {
     setToast({ text, action })
     timeout.current = setTimeout(() => setToast(null), action ? 7500 : 3400)
   }
+  const connected = useRef(false)
   function onEvent(e) {
     if (e.type === 'poll') setPollEvent(e)
     if (e.type === 'chat')
@@ -109,9 +110,12 @@ function App() {
       setTimeout(() => setBursts((a) => a.filter((b) => b.t !== t)), 1500)
     }
     if (e.type === 'connected') {
-      chat.retry()
-      board.retry()
-      picks.retry()
+      if (connected.current || e.missed) {
+        chat.retry()
+        board.retry()
+        picks.retry()
+      }
+      connected.current = true
       if (e.missed) {
         setMissed(e.missed)
         notify('Back live, caught up ' + e.missed + (e.missed === 1 ? ' ball' : ' balls'), () =>
@@ -125,12 +129,14 @@ function App() {
   const next = m && nextOver(m.scoreboard)
   const poll = useResource(
     next ? path + '/poll?innings=' + next.innings + '&over=' + next.over : null,
-    m?.game + '-' + status,
+    m?.game,
   )
   const validPoll = (p) =>
     next && p?.game === m?.game && p?.innings === next.innings && p?.over === next.over
   const voteCount = (p) => p.rows.reduce((n, x) => n + x.votes, 0)
-  const crowd = [poll.data, pollEvent].filter(validPoll).sort((a, b) => voteCount(b) - voteCount(a))[0]
+  const crowd = [poll.data, pollEvent]
+    .filter(validPoll)
+    .sort((a, b) => voteCount(b) - voteCount(a))[0]
   function finish(data) {
     save('session', data)
     setSession(data)
@@ -190,10 +196,7 @@ function App() {
     window.addEventListener('beforeinstallprompt', prompt)
     window.addEventListener('appinstalled', done)
     window.addEventListener('session-expired', expired)
-    if (read('session'))
-      api('/auth/me').catch((e) => {
-        if (e.status === 401) expired()
-      })
+    if (read('session')) api('/auth/me').catch(() => {})
     return () => {
       document.removeEventListener('click', go)
       window.removeEventListener('popstate', back)
@@ -261,7 +264,9 @@ function App() {
               </a>
             ))}
             <button
-              className={'all-pages ' + (phoneTabs.some((t) => t.toLowerCase() === page) ? '' : 'on')}
+              className={
+                'all-pages ' + (phoneTabs.some((t) => t.toLowerCase() === page) ? '' : 'on')
+              }
               onClick={() => setDialog('pages')}
               aria-label="More pages"
             >
@@ -371,7 +376,9 @@ function App() {
                   )}
                   {page === 'feed' && feed}
                   {page === 'predict' && predict}
-                  {page === 'ask' && <Ask notify={notify} match={m} balls={balls} status={status} />}
+                  {page === 'ask' && (
+                    <Ask notify={notify} match={m} balls={balls} status={status} />
+                  )}
                   {page === 'chat' && chatView}
                   {page === 'board' && boardView}
                   {page === 'admin' && <Admin m={m} notify={notify} />}

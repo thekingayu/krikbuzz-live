@@ -14,8 +14,8 @@ export function auth(repo, secret) {
     token: jwt.sign({ sub: String(user.id) }, secret, { algorithm: 'HS256', expiresIn: '7d' }),
     user,
   })
-  function optional(req, res, next) {
-    req.user = authenticate(req.get('Authorization')?.match(/^Bearer (.+)$/i)?.[1])
+  async function optional(req, res, next) {
+    req.user = await authenticate(req.get('Authorization')?.match(/^Bearer (.+)$/i)?.[1])
     next()
   }
   return { authenticate, session, optional }

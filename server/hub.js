@@ -58,11 +58,11 @@ export function createHub(server, repo, authenticate, origins) {
       !['http://' + req.headers.host, 'https://' + req.headers.host].includes(origin)
     )
       return socket.destroy()
-    if (u.pathname !== '/ws' || !id || !repo.match(id) || !Number.isSafeInteger(since) || since < 0)
+    if (u.pathname !== '/ws' || id !== 'demo' || !Number.isSafeInteger(since) || since < 0)
       return socket.destroy()
-    wss.handleUpgrade(req, socket, head, (ws) => connect(ws, id, since))
+    wss.handleUpgrade(req, socket, head, (ws) => connect(ws, id, since).catch(() => ws.terminate()))
   })
-  function connect(ws, id, since) {
+  async function connect(ws, id, since) {
     ws.alive = true
     const group = channels.get(id) || new Set()
     channels.set(id, group)
@@ -83,27 +83,33 @@ export function createHub(server, repo, authenticate, origins) {
     })
     ws.on('error', () => ws.terminate())
     ws.on('close', () => group.delete(ws))
-    ws.on('message', (data) => {
+    ws.on('message', async (data) => {
       try {
         const body = JSON.parse(data.toString())
-        if (body.type === 'auth') ws.uid = authenticate(body.token)?.id
+        if (body.type === 'auth') {
+          ws.uid = null
+          const version = (ws.authVersion = (ws.authVersion || 0) + 1)
+          const u = await authenticate(body.token)
+          if (version === ws.authVersion) ws.uid = u?.id
+        }
       } catch {
         ws.uid = null
       }
     })
-    const head = repo.match(id).seq
+    const initial = await repo.snapshot(id)
+    const head = initial.seq
     if (since > head) {
       ws.close(4001, 'Reset cursor')
       return
     }
     send(JSON.stringify({ type: 'hello', matchId: id, seq: head, since }))
     let cursor = since
-    function drain() {
+    async function drain() {
       if (ws.readyState !== WebSocket.OPEN) return
       try {
         if (ws.bufferedAmount > 262144) return setTimeout(drain, 20)
         if (cursor < head) {
-          const rows = repo.history(id, cursor, Math.min(256, head - cursor))
+          const rows = await repo.history(id, cursor, Math.min(256, head - cursor))
           if (!rows.length) throw Error('Missing sequence')
           for (const b of rows) {
             gate.replay(b)
@@ -111,8 +117,9 @@ export function createHub(server, repo, authenticate, origins) {
           }
           return setImmediate(drain)
         }
+        const snapshot = cursor === since ? initial : await repo.snapshot(id)
         const seq = gate.flush()
-        send(JSON.stringify({ type: 'scoreboard', caughtUp: seq - since, match: repo.snapshot(id) }))
+        send(JSON.stringify({ type: 'scoreboard', caughtUp: seq - since, match: snapshot }))
       } catch {
         ws.terminate()
       }

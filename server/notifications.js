@@ -10,7 +10,10 @@ export function createNotifications(repo, vapid, contact) {
   function drain() {
     sending = false
     if (stopped || active >= 6) return
-    while (batches.length && (!batches[0].subscriptions.length || Date.now() - batches[0].ts > 45000))
+    while (
+      batches.length &&
+      (!batches[0].subscriptions.length || Date.now() - batches[0].ts > 45000)
+    )
       batches.shift()
     if (!batches.length) return
     const { subscriptions, payload } = batches[0]
@@ -19,7 +22,8 @@ export function createNotifications(repo, vapid, contact) {
     Promise.resolve()
       .then(() => webpush.sendNotification(sub, payload, options))
       .catch((err) => {
-        if (!stopped && [404, 410].includes(err.statusCode)) repo.unsubscribe(sub.endpoint)
+        if (!stopped && [404, 410].includes(err.statusCode))
+          return Promise.resolve(repo.unsubscribe(sub.endpoint)).catch(() => {})
       })
       .finally(() => {
         active--
@@ -39,8 +43,14 @@ export function createNotifications(repo, vapid, contact) {
         text: b.dismissed + ' is out! Wicket for ' + b.bowler + '.',
         seq: b.seq,
       })
-      batches.push({ payload, ts: Date.now(), subscriptions: repo.subscriptions() })
-      schedule()
+      const ts = Date.now()
+      Promise.resolve(repo.subscriptions())
+        .then((subscriptions) => {
+          if (stopped) return
+          batches.push({ payload, ts, subscriptions })
+          schedule()
+        })
+        .catch(() => {})
     },
     close() {
       stopped = true

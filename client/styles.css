@@ -1125,6 +1125,24 @@ dialog .heading h2 {
   margin-top: 6px;
   width: 100%;
 }
+.password-field {
+  position: relative;
+}
+.password-field input {
+  padding-right: 50px;
+}
+.reveal-password {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 46px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  color: var(--muted);
+}
+.reveal-password:hover, .reveal-password:focus-visible {
+  color: var(--ink);
+}
 .error {
   color: #fa6a79;
 }

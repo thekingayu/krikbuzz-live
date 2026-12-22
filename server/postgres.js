@@ -1,0 +1,586 @@
+import pg from 'pg'
+import bcrypt from 'bcrypt'
+import Redis from 'ioredis'
+import { teams, nextOver, points, template } from '../shared/cricket.js'
+import { localSource } from '../shared/offline.js'
+import { delivery, highlights, scoreboard } from './score.js'
+import { fail } from './repository.js'
+import { log } from './config.js'
+
+// Postgres is authoritative for hosted instances. Only the short-lived notification
+// log is pruned. Every delivery remains replayable by its match sequence.
+const ddl = `
+CREATE TABLE IF NOT EXISTS kb_settings (key text PRIMARY KEY, value jsonb NOT NULL);
+CREATE TABLE IF NOT EXISTS kb_users (id serial PRIMARY KEY, email text NOT NULL UNIQUE, name text NOT NULL, role text NOT NULL DEFAULT 'fan', password_hash text NOT NULL);
+CREATE TABLE IF NOT EXISTS kb_state (id text PRIMARY KEY, due bigint NOT NULL, snapshot jsonb NOT NULL);
+CREATE TABLE IF NOT EXISTS kb_balls (seq integer PRIMARY KEY, game integer NOT NULL, payload jsonb NOT NULL);
+CREATE INDEX IF NOT EXISTS kb_ball_game ON kb_balls(game,seq);
+CREATE TABLE IF NOT EXISTS kb_games (game integer PRIMARY KEY, info jsonb NOT NULL, finished boolean NOT NULL);
+CREATE TABLE IF NOT EXISTS kb_picks (id serial PRIMARY KEY, match_id text DEFAULT 'demo', game integer NOT NULL, user_id integer REFERENCES kb_users, innings integer NOT NULL, "over" integer NOT NULL, bucket text NOT NULL, scored integer DEFAULT 0, points integer DEFAULT 0, runs integer, UNIQUE(game,user_id,innings,"over"));
+CREATE INDEX IF NOT EXISTS kb_open ON kb_picks(game,innings,"over") WHERE scored=0;
+CREATE TABLE IF NOT EXISTS kb_chat (id serial PRIMARY KEY, "userId" integer REFERENCES kb_users, name text, text text, ts double precision);
+CREATE TABLE IF NOT EXISTS kb_moderation (user_id integer, reason text, ts double precision);
+CREATE TABLE IF NOT EXISTS kb_events (id serial PRIMARY KEY, events jsonb NOT NULL, ts timestamptz DEFAULT now());
+CREATE INDEX IF NOT EXISTS kb_event_time ON kb_events(ts);
+CREATE TABLE IF NOT EXISTS kb_challenges (nonce text PRIMARY KEY, expires timestamptz NOT NULL);
+CREATE TABLE IF NOT EXISTS kb_budget (kind text, ts double precision);
+CREATE INDEX IF NOT EXISTS kb_budget_time ON kb_budget(kind,ts);
+CREATE TABLE IF NOT EXISTS kb_push (endpoint text PRIMARY KEY, payload jsonb);
+`
+const fresh = (speed, game = 1, seq = 0) => ({
+  id: 'demo',
+  innings: 1,
+  game,
+  seq,
+  teams,
+  startSeq: seq + 1,
+  status: 'live',
+  speed,
+  resume_at: 0,
+  summaries: [],
+  scoreboard: scoreboard([], 1),
+})
+const sql =
+  (client) =>
+  async (query, ...args) =>
+    (await client.query(query, args)).rows
+const boardSQL = `
+ WITH attempts AS (
+ SELECT *,sum(CASE WHEN points<>10 THEN 1 ELSE 0 END)
+ OVER(PARTITION BY user_id ORDER BY id DESC) AS breaks
+ FROM kb_picks WHERE scored=1
+ ), totals AS (
+ SELECT u.id "userId",u.name,sum(p.points)::int points,count(*)::int total,
+ count(*) FILTER(WHERE p.points=10)::int correct,count(*) FILTER(WHERE p.breaks=0)::int streak
+ FROM attempts p JOIN kb_users u ON p.user_id=u.id GROUP BY u.id
+ ), ranked AS (
+ SELECT row_number() OVER(ORDER BY points DESC,correct DESC,"userId")::int AS rank,* FROM totals
+ ) SELECT * FROM ranked WHERE rank<=50 OR "userId"=$1 ORDER BY rank`
+
+export async function postgres(config) {
+  const pool = new pg.Pool({
+    connectionString: config.database,
+    max: 5,
+    idleTimeoutMillis: 25000,
+    connectionTimeoutMillis: 10000,
+    allowExitOnIdle: true,
+  })
+  pool.on('error', (e) => log('postgres.pool', { code: e.code }))
+  const all = sql(pool),
+    one = async (...args) => (await all(...args))[0]
+  async function transaction(fn) {
+    const client = await pool.connect()
+    try {
+      await client.query('BEGIN')
+      const result = await fn(sql(client))
+      await client.query('COMMIT')
+      return result
+    } catch (e) {
+      await client.query('ROLLBACK').catch(() => {})
+      throw e
+    } finally {
+      client.release()
+    }
+  }
+  async function setting(key, make) {
+    const cached = await one('SELECT value FROM kb_settings WHERE key=$1', key)
+    if (cached) return cached.value
+    const value = make()
+    if (value == null) return null
+    return (
+      await one(
+        'INSERT INTO kb_settings VALUES ($1,$2) ON CONFLICT(key) DO UPDATE SET value=kb_settings.value RETURNING value',
+        key,
+        JSON.stringify(value),
+      )
+    ).value
+  }
+  const register = async (email, name, hash, role = 'fan') => {
+    const user = await one(
+      'INSERT INTO kb_users(email,name,password_hash,role) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING RETURNING id,email,name,role',
+      email,
+      name,
+      hash,
+      role,
+    )
+    if (!user) fail(409, 'Email is already registered')
+    return user
+  }
+  const account = (email) => one('SELECT * FROM kb_users WHERE email=$1', email)
+  // Serialize cold starts. Skip DDL and bcrypt on ordinary warm-up paths.
+  const version = await one("SELECT to_regclass('public.kb_settings') present")
+  if (!version.present)
+    await transaction(async (q) => {
+      await q('SELECT pg_advisory_xact_lock(70001)')
+      await q(ddl)
+      await q(
+        'INSERT INTO kb_state VALUES ($1,0,$2) ON CONFLICT DO NOTHING',
+        'demo',
+        fresh(config.interval),
+      )
+    })
+  const admin = await account(config.adminEmail)
+  if (!admin) {
+    const hash = await bcrypt.hash(config.adminPassword, 10)
+    await all(
+      "INSERT INTO kb_users(email,name,password_hash,role) VALUES($1,'Match admin',$2,'admin') ON CONFLICT DO NOTHING",
+      config.adminEmail,
+      hash,
+    )
+  } else if (admin.role !== 'admin') throw Error('ADMIN_EMAIL belongs to a fan')
+  else if (
+    config.explicitAdmin &&
+    !(await bcrypt.compare(config.adminPassword, admin.password_hash))
+  ) {
+    await all(
+      'UPDATE kb_users SET password_hash=$1 WHERE id=$2',
+      await bcrypt.hash(config.adminPassword, 10),
+      admin.id,
+    )
+  }
+  const gameRows = async (game, q = all) =>
+    (await q('SELECT payload FROM kb_balls WHERE game=$1 ORDER BY seq', game)).map((r) => r.payload)
+  // Coalesce simultaneous socket opens into one read without caching old snapshots.
+  let inFlight
+  const snapshot = () =>
+    (inFlight ||= one("SELECT snapshot FROM kb_state WHERE id='demo'")
+      .then((row) => row.snapshot)
+      .finally(() => {
+        inFlight = null
+      }))
+  const history = async (id, since = 0, limit = 5000) =>
+    (
+      await all('SELECT payload FROM kb_balls WHERE seq>$1 ORDER BY seq LIMIT $2', since, limit)
+    ).map((r) => r.payload)
+  const replay = async (id, game) => {
+    const rows = await gameRows(game)
+    if (!rows.length) fail(404, 'No deliveries in this game')
+    const last = rows.at(-1),
+      s = scoreboard(rows, last.innings)
+    const summaries = []
+    for (const innings of [1, 2]) {
+      if (innings > last.innings) break
+      const score = scoreboard(rows, innings)
+      if (score.finished) summaries.push({ innings, highlights: highlights(score) })
+    }
+    return { id, game, innings: last.innings, seq: last.seq, balls: rows, scoreboard: s, summaries }
+  }
+  const leaderboard = (id, uid = 0) => all(boardSQL, uid)
+  async function predict(id, uid, { innings, over, bucket }) {
+    return transaction(async (q) => {
+      const [{ snapshot: m }] = await q("SELECT snapshot FROM kb_state WHERE id='demo' FOR SHARE")
+      const next = nextOver(m.scoreboard)
+      if (!next || innings < next.innings || (innings === next.innings && over < next.over))
+        fail(409, 'locked')
+      if (innings !== next.innings || over !== next.over) fail(409, 'Only the next over is open')
+      const [pick] = await q(
+        'INSERT INTO kb_picks(game,user_id,innings,"over",bucket) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING *',
+        m.game,
+        uid,
+        innings,
+        over,
+        bucket,
+      )
+      if (!pick) fail(409, 'Already predicted this over')
+      return pick
+    })
+  }
+  const quota = (kind, now, cap, spacing) =>
+    transaction(async (q) => {
+      await q('SELECT pg_advisory_xact_lock(70002)')
+      await q('DELETE FROM kb_budget WHERE ts<=$1', now - 86400000)
+      const [{ n, recent, last }] = await q(
+        'SELECT count(*)::int n,count(*) FILTER(WHERE ts>$1)::int recent,max(ts) FILTER(WHERE kind=$2) last FROM kb_budget WHERE kind NOT LIKE $3',
+        now - 60000,
+        kind,
+        'chat:%',
+      )
+      if (
+        n >= cap ||
+        recent >= 6 ||
+        (['commentary', 'summary'].includes(kind) && n >= Math.ceil(cap / 2)) ||
+        (kind === 'commentary' && last != null && now - last < spacing)
+      )
+        return false
+      await q('INSERT INTO kb_budget VALUES($1,$2)', kind, now)
+      return true
+    })
+  const chatDelay = (uid) =>
+    transaction(async (q) => {
+      const now = Date.now(),
+        kind = 'chat:' + uid
+      await q('SELECT pg_advisory_xact_lock(70003,$1::int)', uid)
+      await q('DELETE FROM kb_budget WHERE kind=$1 AND ts<=$2', kind, now - 10000)
+      const [{ n, oldest }] = await q(
+        'SELECT count(*)::int n,min(ts) oldest FROM kb_budget WHERE kind=$1',
+        kind,
+      )
+      if (n >= 5) return Math.max(1, Math.ceil((oldest + 10000 - now) / 1000))
+      await q('INSERT INTO kb_budget VALUES($1,$2)', kind, now)
+      return 0
+    })
+  const repo = {
+    setting,
+    register,
+    account,
+    history,
+    snapshot,
+    replay,
+    leaderboard,
+    predict,
+    chatDelay,
+    reserveModel: quota,
+    user: (uid) => one('SELECT id,name,email,role FROM kb_users WHERE id=$1', uid),
+    issueChallenge: (nonce) =>
+      all("INSERT INTO kb_challenges VALUES($1,now()+interval '90 seconds')", nonce),
+    consumeChallenge: async (nonce) =>
+      !!(await one(
+        'DELETE FROM kb_challenges WHERE nonce=$1 AND expires>now() RETURNING nonce',
+        nonce,
+      )),
+    match: snapshot,
+    facts: async (m) => localSource(m.balls || (await gameRows(m.game))),
+    recorded: async (id, game) =>
+      !!(await one('SELECT 1 FROM kb_balls WHERE game=$1 LIMIT 1', game)),
+    previousGame: async (id, before, offset) =>
+      (
+        await one(
+          'SELECT game FROM kb_games WHERE game<$1 AND finished ORDER BY game DESC LIMIT 1 OFFSET $2',
+          before,
+          offset - 1,
+        )
+      )?.game,
+    games: async (id, before) =>
+      (
+        await all('SELECT info FROM kb_games WHERE game<$1 ORDER BY game DESC LIMIT 12', before)
+      ).map((r) => r.info),
+    mine: (id, uid) =>
+      all('SELECT * FROM kb_picks WHERE user_id=$1 ORDER BY id DESC LIMIT 50', uid),
+    votes: (id, game, innings, over) =>
+      all(
+        'SELECT bucket,count(*)::int votes FROM kb_picks WHERE game=$1 AND innings=$2 AND "over"=$3 GROUP BY bucket',
+        game,
+        innings,
+        over,
+      ),
+    chat: async (id, n) =>
+      (await all('SELECT * FROM kb_chat ORDER BY id DESC LIMIT $1', n)).reverse(),
+    sendChat: (id, u, text) =>
+      one(
+        'INSERT INTO kb_chat("userId",name,text,ts) VALUES($1,$2,$3,$4) RETURNING *',
+        u.id,
+        u.name,
+        text,
+        Date.now(),
+      ),
+    moderate: (uid, reason) =>
+      all('INSERT INTO kb_moderation VALUES($1,$2,$3)', uid, reason, Date.now()),
+    moderation: () =>
+      all(
+        'SELECT u.name,m.reason,m.ts FROM kb_moderation m JOIN kb_users u ON m.user_id=u.id ORDER BY ts DESC LIMIT 50',
+      ),
+    subscribe: (s) =>
+      all(
+        'INSERT INTO kb_push VALUES($1,$2) ON CONFLICT(endpoint) DO UPDATE SET payload=EXCLUDED.payload',
+        s.endpoint,
+        s,
+      ),
+    unsubscribe: (url) => all('DELETE FROM kb_push WHERE endpoint=$1', url),
+    subscriptions: async () => (await all('SELECT payload FROM kb_push')).map((r) => r.payload),
+    close: () => pool.end(),
+  }
+
+  // Every instance can try to advance the match. Exactly one locks the due row.
+  // A transition and its fan-out record commit together, including over settlement.
+  const append = async (q, events) => {
+    await q('SELECT pg_advisory_xact_lock(70004)')
+    await q('INSERT INTO kb_events(events) VALUES ($1::jsonb)', JSON.stringify(events))
+  }
+  const write = async (q, m, due) => {
+    await q("UPDATE kb_state SET snapshot=$1,due=$2 WHERE id='demo'", m, due)
+  }
+  const rememberGame = async (q, m, rows, finished) => {
+    const info = {
+      game: m.game,
+      firstSeq: rows[0].seq,
+      lastSeq: m.seq,
+      endedAt: rows.at(-1).ts,
+      mumbai: 0,
+      delhi: 0,
+      mumbaiWickets: 0,
+      delhiWickets: 0,
+      boundaries: 0,
+      completed: Number(finished),
+    }
+    for (const b of rows) {
+      const t = b.innings === 1 ? 'mumbai' : 'delhi'
+      info[t] += b.total_runs
+      info[t + 'Wickets'] += b.wicket
+      if (b.runs_bat === 4 || b.runs_bat === 6) info.boundaries++
+    }
+    await q(
+      'INSERT INTO kb_games VALUES ($1,$2,$3) ON CONFLICT(game) DO UPDATE SET info=EXCLUDED.info,finished=EXCLUDED.finished',
+      m.game,
+      info,
+      finished,
+    )
+  }
+  repo.simulate = async (id, action, value) => {
+    return transaction(async (q) => {
+      let [{ snapshot: m }] = await q("SELECT snapshot FROM kb_state WHERE id='demo' FOR UPDATE")
+      if (action === 'reset') {
+        const rows = await gameRows(m.game, q)
+        if (rows.length) await rememberGame(q, m, rows, Boolean(m.scoreboard.result))
+        m = fresh(m.speed, m.game + 1, m.seq)
+      } else if (action === 'speed') m.speed = value
+      else m.status = action === 'pause' ? 'paused' : 'live'
+      await write(q, m, Date.now() + m.speed)
+      return m
+    })
+  }
+  async function advance() {
+    return transaction(async (q) => {
+      const [row] = await q(
+        "SELECT snapshot FROM kb_state WHERE id='demo' AND due<=$1 AND snapshot->>'status'='live' FOR UPDATE SKIP LOCKED",
+        Date.now(),
+      )
+      if (!row) return null
+      let m = row.snapshot
+      if (m.resume_at) {
+        if (m.innings === 2) m = fresh(m.speed, m.game + 1, m.seq)
+        else m.innings = 2
+      }
+      const rows = await gameRows(m.game, q)
+      const before = scoreboard(rows, m.innings)
+      const ball = delivery(m, before),
+        line = template(ball)
+      const events = []
+      if (!before.currentOver.some((r) => r.over === ball.over))
+        events.push({ type: 'over_start', game: m.game, innings: m.innings, over: ball.over })
+      rows.push(ball)
+      const score = scoreboard(rows, m.innings)
+      m = {
+        ...m,
+        seq: ball.seq,
+        scoreboard: score,
+        resume_at: score.finished ? ball.ts + m.speed : 0,
+      }
+      const summary = score.finished ? highlights(score) : null
+      if (summary) m.summaries.push({ innings: m.innings, highlights: summary })
+      events.push(
+        { type: 'ball', ...ball },
+        { type: 'commentary', seq: ball.seq, text: line },
+        { type: 'scoreboard', match: m },
+      )
+      if (ball.wicket)
+        events.push({
+          type: 'wicket',
+          seq: ball.seq,
+          dismissed: ball.dismissed,
+          bowler: ball.bowler,
+        })
+      await q('INSERT INTO kb_balls VALUES ($1,$2,$3)', m.seq, m.game, {
+        ...ball,
+        commentary: line,
+        generated: 0,
+      })
+      if (score.finished || (ball.legal && ball.ball_in_over === 6)) {
+        const runs = score.byOver[ball.over].runs
+        const settled = await q(
+          `UPDATE kb_picks SET scored=1,runs=$4,points=CASE bucket WHEN '0-5' THEN $5::int WHEN '6-10' THEN $6::int ELSE $7::int END
+         WHERE game=$1 AND innings=$2 AND "over"=$3 AND scored=0 RETURNING *`,
+          m.game,
+          m.innings,
+          ball.over,
+          runs,
+          ...['0-5', '6-10', '11+'].map((bucket) => points(bucket, runs)),
+        )
+        if (settled.length) {
+          for (const p of settled) events.push({ type: 'prediction_result', ...p })
+          events.push({ type: 'leaderboard', rows: await q(boardSQL, 0) })
+        }
+      }
+      if (summary) {
+        if (m.innings === 2) await rememberGame(q, m, rows, true)
+        events.push({
+          type: 'innings_summary',
+          game: m.game,
+          innings: m.innings,
+          highlights: summary,
+        })
+      }
+      await write(q, m, ball.ts + m.speed)
+      await append(q, events)
+      return { ball, summary }
+    })
+  }
+  let cursor = 0,
+    receive,
+    viewers = () => false,
+    stopped = false,
+    enabled = false,
+    active = false
+  let timer,
+    checking,
+    serving = false,
+    nextCheck = 0,
+    pub,
+    sub
+  const topic = (config.redisPrefix || 'krikbuzz:') + 'pg-commit'
+  const warn = (e) => log('shared.error', { code: e.code || e.name })
+  // Redis carries a wake-up signal only. A slow/unavailable subscriber always
+  // catches up through the Postgres journal. Never publish tokens or fan data.
+  function wake() {
+    if (pub?.status === 'ready') pub.publish(topic, '1').catch(() => {})
+    if (viewers()) drain().catch(warn)
+  }
+  const bus = {
+    async open(fn) {
+      receive = fn
+      cursor = (await one('SELECT coalesce(max(id),0) id FROM kb_events')).id
+      if (
+        config.redis &&
+        (config.redis.startsWith('rediss:') ||
+          /^redis:\/\/(localhost|127\.0\.0\.1):/.test(config.redis))
+      ) {
+        pub = new Redis(config.redis, {
+          maxRetriesPerRequest: 1,
+          enableOfflineQueue: false,
+          connectTimeout: 2500,
+          retryStrategy: (n) => (n < 3 ? 1000 : null),
+        })
+        sub = pub.duplicate({ enableOfflineQueue: true })
+        pub.on('error', () => {})
+        sub.on('error', () => {})
+        sub.on('message', () => {
+          if (viewers()) drain().catch(warn)
+        })
+        sub.subscribe(topic).catch(() => {})
+      }
+    },
+    async publish(id, event) {
+      try {
+        await transaction((q) => append(q, [event]))
+        wake()
+      } catch (e) {
+        warn(e)
+      }
+    },
+    leads: () => serving,
+    async close() {
+      stopped = true
+      clearInterval(timer)
+      pub?.disconnect()
+      sub?.disconnect()
+      await checking?.catch(() => {})
+    },
+  }
+  let reading
+  function drain() {
+    if (reading) return reading
+    reading = (async () => {
+      const batches = await all(
+        'SELECT id,events FROM kb_events WHERE id>$1 ORDER BY id LIMIT 128',
+        cursor,
+      )
+      if (stopped) return
+      for (const batch of batches) {
+        for (const e of batch.events) receive('demo', JSON.stringify(e), e)
+        cursor = batch.id
+      }
+    })().finally(() => {
+      reading = null
+    })
+    return reading
+  }
+  const cleanup = () =>
+    all(`DELETE FROM kb_events WHERE ts<now()-interval '2 minutes'`)
+      .then(() => all('DELETE FROM kb_challenges WHERE expires<now()'))
+      .then(() =>
+        all("DELETE FROM kb_budget WHERE kind LIKE 'chat:%' AND ts<$1", Date.now() - 10000),
+      )
+      .catch(warn)
+  function simulator(ai, push, hasViewers) {
+    viewers = hasViewers
+    async function check() {
+      if (!enabled || stopped || Date.now() < nextCheck) return
+      if (checking) return checking
+      checking = (async () => {
+        const state = await one(
+          "SELECT due::float8, snapshot->>'status' status FROM kb_state WHERE id='demo'",
+        )
+        nextCheck = Math.min(Date.now() + 1000, state.due)
+        if (state.status !== 'live') {
+          nextCheck = Date.now() + 500
+          return
+        }
+        if (state.due > Date.now()) return
+        const result = await advance()
+        serving = !!result
+        if (!result) {
+          nextCheck = Date.now() + 150
+          return
+        }
+        const { ball, summary } = result
+        wake()
+        if (ball.seq % 24 === 1) cleanup()
+        if (ball.wicket) push(ball)
+        ai.enqueue(async () => {
+          const text = await ai.commentary(ball)
+          if (stopped || !text) return
+          await all(
+            'UPDATE kb_balls SET payload=payload || $1::jsonb WHERE seq=$2',
+            { commentary: text, generated: 1 },
+            ball.seq,
+          )
+          await bus.publish('demo', { type: 'commentary', seq: ball.seq, text, generated: true })
+        })
+        if (summary)
+          ai.enqueue(async () => {
+            const revised = await ai.summary(summary)
+            if (!revised || stopped) return
+            await all(
+              `UPDATE kb_state SET snapshot=jsonb_set(snapshot,$1::text[],$2::jsonb)
+             WHERE id='demo' AND (snapshot->>'game')::int=$3`,
+              ['summaries', String(ball.innings - 1), 'highlights'],
+              JSON.stringify(revised),
+              ball.game,
+            )
+            await bus.publish('demo', {
+              type: 'innings_summary',
+              game: ball.game,
+              innings: ball.innings,
+              highlights: revised,
+            })
+          })
+      })().finally(() => {
+        checking = null
+      })
+      return checking
+    }
+    repo.touch = check
+    async function loop() {
+      if (stopped || !enabled || !viewers() || active) return
+      active = true
+      try {
+        await Promise.all([check(), drain()])
+      } catch (e) {
+        warn(e)
+      } finally {
+        active = false
+      }
+    }
+    return {
+      schedule() {
+        enabled = true
+        nextCheck = 0
+        if (!timer) timer = setInterval(loop, 150)
+      },
+      stop() {
+        enabled = false
+        clearInterval(timer)
+      },
+    }
+  }
+  return { repo, bus, simulator }
+}

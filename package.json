@@ -9,6 +9,7 @@
   "scripts": {
     "test:gemini": "node scripts/gemini.js",
     "test:redis": "node scripts/cluster.js",
+    "test:postgres": "node scripts/postgres.js",
     "test:traffic": "node scripts/traffic.js",
     "build": "vite build",
     "start": "npm run build && node server/index.js",
@@ -19,6 +20,7 @@
   },
   "dependencies": {
     "@google/genai": "^1.38.0",
+    "bcrypt": "^6.0.0",
     "bcryptjs": "^3.0.2",
     "better-sqlite3": "12.6.2",
     "cors": "^2.8.5",
@@ -28,6 +30,7 @@
     "ioredis": "^5.8.2",
     "jsonwebtoken": "^9.0.3",
     "lucide-react": "^0.562.0",
+    "pg": "^8.23.1",
     "react": "^19.2.3",
     "react-dom": "^19.2.3",
     "web-push": "^3.6.7",

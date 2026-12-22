@@ -4,7 +4,8 @@ import helmet from 'helmet'
 import cors from 'cors'
 import { createServer } from 'node:http'
 import { resolve } from 'node:path'
-import bcrypt from 'bcryptjs'
+import bcrypt from 'bcrypt'
+import { passwordExchange } from './password.js'
 import webpush from 'web-push'
 import { settings, log, validEmail } from './config.js'
 import { repository, fail } from './repository.js'
@@ -17,12 +18,14 @@ import { buckets } from '../shared/cricket.js'
 const clean = (x) => (typeof x === 'string' ? x.trim() : '')
 const integer = (n, min, max) => Number.isSafeInteger(n) && n >= min && n <= max
 export async function createApp(config = settings(), auto = true) {
-  const repo = repository(config)
+  const shared = config.database ? await (await import('./postgres.js')).postgres(config) : null
+  const repo = shared?.repo || repository(config)
+  const exchange = passwordExchange(repo)
   const app = express(),
     server = createServer(app)
   const { authenticate, session, optional } = auth(
     repo,
-    config.secret || repo.setting('jwt', config.randomSecret),
+    config.secret || (await repo.setting('jwt', config.randomSecret)),
   )
   const hub = createHub(server, repo, authenticate, config.origins)
   const ai = createAI(config, undefined, (kind) => {
@@ -30,13 +33,15 @@ export async function createApp(config = settings(), auto = true) {
       return false
     return repo.reserveModel(kind, Date.now(), config.aiCap, config.aiSpacing)
   })
-  const bus = config.redis ? new RedisPubSub(config.redis, config.redisPrefix) : new InMemoryPubSub()
+  const bus =
+    shared?.bus ||
+    (config.redis ? new RedisPubSub(config.redis, config.redisPrefix) : new InMemoryPubSub())
   await bus.open(hub.receive)
-  const vapid = config.vapid || repo.setting('vapid', () => webpush.generateVAPIDKeys())
+  const vapid = config.vapid || (await repo.setting('vapid', () => webpush.generateVAPIDKeys()))
   let closed = false
   const notices = createNotifications(repo, vapid, config.contact)
   const push = notices.wicket
-  const sim = simulator(repo, bus, ai, push)
+  const sim = shared ? shared.simulator(ai, push, hub.hasViewers) : simulator(repo, bus, ai, push)
   if (auto) {
     bus.onAcquired = () => sim.schedule(repo.lastDelivery() || Date.now())
     sim.schedule()
@@ -64,11 +69,13 @@ export async function createApp(config = settings(), auto = true) {
   const metrics = () => ({ ...hub.metrics(), leader: bus.leads() })
   app.get('/api/health', (req, res) => res.json({ status: 'ok' }))
   app.get('/api/metrics', (req, res) => res.json(metrics()))
+  app.get('/api/auth/key', limit(60, 60000), async (req, res) => res.json(await exchange.issue()))
   const loginLimit = limit(15, 60000)
   for (const action of ['signup', 'login'])
     app.post('/api/auth/' + action, loginLimit, async (req, res) => {
-      const { password, name } = req.body || {}
+      const { name } = req.body || {}
       const email = clean(req.body?.email).toLowerCase()
+      const password = await exchange.read(req.body, action, email)
       if (
         !validEmail(email) ||
         typeof password !== 'string' ||
@@ -80,100 +87,120 @@ export async function createApp(config = settings(), auto = true) {
         if (!clean(name) || name.trim().length > 40)
           fail(400, 'Enter a display name up to 40 characters')
         const hash = await bcrypt.hash(password, 10)
-        return res.status(201).json(session(repo.register(email, name.trim(), hash)))
+        return res.status(201).json(session(await repo.register(email, name.trim(), hash)))
       }
-      const u = repo.account(email)
+      const u = await repo.account(email)
       const ok = await bcrypt.compare(
         password,
-        u?.password_hash || repo.account(config.adminEmail).password_hash,
+        u?.password_hash || (await repo.account(config.adminEmail)).password_hash,
       )
       if (!u || !ok) fail(401, 'Incorrect email or password')
-      res.json(session(repo.user(u.id)))
+      res.json(session(await repo.user(u.id)))
     })
   app.get('/api/auth/me', requireAuth, (req, res) => res.json(req.user))
   const admin = [requireAuth, requireRole('admin')]
-  app.get('/api/admin', ...admin, (req, res) =>
-    res.json({ metrics: metrics(), ai: ai.stats(), moderation: repo.moderation() }),
+  app.get('/api/admin', ...admin, async (req, res) =>
+    res.json({ metrics: metrics(), ai: ai.stats(), moderation: await repo.moderation() }),
   )
-  app.get('/api/matches', (req, res) => {
-    const { id, teams, status, scoreboard: s, game, seq } = repo.snapshot()
+  app.get('/api/matches', async (req, res) => {
+    await repo.touch?.()
+    const { id, teams, status, scoreboard: s, game, seq } = await repo.snapshot()
     const score = { runs: s.runs, wickets: s.wickets, overs: s.overs, innings: s.innings }
     res.json([{ id, teams, status, game, seq, score, scoreboard: score }])
   })
   const router = express.Router({ mergeParams: true })
   app.use(
     '/api/matches/:id',
-    (req, res, next) => {
-      if (!repo.match(req.params.id)) fail(404, 'Match not found')
+    async (req, res, next) => {
+      if (req.params.id !== 'demo') fail(404, 'Match not found')
+      await repo.touch?.()
       req.matchId = req.params.id
       next()
     },
     router,
   )
-  router.get('/', (req, res) => res.json(repo.snapshot(req.matchId)))
-  router.get('/games', (req, res) => {
-    const current = repo.match(req.matchId).game
+  router.get('/', async (req, res) => {
+    const match = await repo.snapshot(req.matchId)
+    if (req.query.include !== 'balls') return res.json(match)
+    const balls = await repo.history(
+      req.matchId,
+      match.startSeq - 1,
+      Math.max(1, match.seq - match.startSeq + 1),
+    )
+    res.json({ ...match, balls: balls.filter((b) => b.seq <= match.seq) })
+  })
+  router.get('/games', async (req, res) => {
+    const current = (await repo.match(req.matchId)).game
     const before = Number(req.query.before ?? current)
     if (!integer(before, 1, current)) fail(400, 'Invalid game cursor')
-    res.json(repo.games(req.matchId, before))
+    res.json(await repo.games(req.matchId, before))
   })
-  router.get('/recent', (req, res) => {
+  router.get('/recent', async (req, res) => {
     const id = req.matchId,
-      forGame = repo.match(id).game
-    const games = [1, 2]
-      .map((relative) => ({ relative, game: repo.previousGame(id, forGame, relative) }))
-      .filter((x) => x.game)
-    res.json(games.map(({ game, relative }) => ({ ...repo.replay(id, game), relative, forGame })))
+      forGame = (await repo.match(id)).game
+    const games = await Promise.all(
+      [1, 2].map(async (relative) => {
+        const game = await repo.previousGame(id, forGame, relative)
+        return game ? { ...(await repo.replay(id, game)), relative, forGame } : null
+      }),
+    )
+    res.json(games.filter(Boolean))
   })
-  router.get('/games/:game', (req, res) => {
+  router.get('/games/:game', async (req, res) => {
     const game = Number(req.params.game)
     if (!integer(game, 1, Number.MAX_SAFE_INTEGER)) fail(400, 'Invalid game')
-    res.json(repo.replay(req.matchId, game))
+    res.json(await repo.replay(req.matchId, game))
   })
-  function poll(id, game, innings, over) {
-    return { type: 'poll', game, innings, over, rows: repo.votes(id, game, innings, over) }
+  async function poll(id, game, innings, over) {
+    return { type: 'poll', game, innings, over, rows: await repo.votes(id, game, innings, over) }
   }
-  router.get('/poll', (req, res) => {
+  router.get('/poll', async (req, res) => {
     const { innings, over } = req.query
     if (!integer(Number(innings), 1, 2) || !integer(Number(over), 0, 19)) fail(400, 'Invalid over')
-    res.json(poll(req.matchId, repo.match(req.matchId).game, Number(innings), Number(over)))
+    res.json(
+      await poll(req.matchId, (await repo.match(req.matchId)).game, Number(innings), Number(over)),
+    )
   })
-  router.get('/balls', (req, res) => {
+  router.get('/balls', async (req, res) => {
     const since = Number(req.query.since ?? 0)
     if (!integer(since, 0, Number.MAX_SAFE_INTEGER)) fail(400, 'Invalid sequence')
-    const rows = repo.history(req.matchId, since, 5001)
+    const rows = await repo.history(req.matchId, since, 5001)
     res.json({ balls: rows.slice(0, 5000), hasMore: rows.length > 5000 })
   })
-  router.post('/predictions', requireAuth, (req, res) => {
+  router.post('/predictions', requireAuth, async (req, res) => {
     const { innings, over, bucket } = req.body || {}
     if (!integer(innings, 1, 2) || !integer(over, 0, 19) || !buckets.includes(bucket))
       fail(400, 'Invalid innings, over or bucket')
-    const pick = repo.predict(req.matchId, req.user.id, { innings, over, bucket })
-    bus.publish(req.matchId, poll(req.matchId, pick.game, innings, over))
+    const pick = await repo.predict(req.matchId, req.user.id, { innings, over, bucket })
+    await bus.publish(req.matchId, await poll(req.matchId, pick.game, innings, over))
     res.status(201).json(pick)
   })
-  router.get('/predictions', requireAuth, (req, res) => res.json(repo.mine(req.matchId, req.user.id)))
-  router.get('/leaderboard', (req, res) => res.json(repo.leaderboard(req.matchId, req.user?.id)))
-  router.get('/chat', (req, res) => {
+  router.get('/predictions', requireAuth, async (req, res) =>
+    res.json(await repo.mine(req.matchId, req.user.id)),
+  )
+  router.get('/leaderboard', async (req, res) =>
+    res.json(await repo.leaderboard(req.matchId, req.user?.id)),
+  )
+  router.get('/chat', async (req, res) => {
     const n = Number(req.query.limit ?? 50)
     if (!integer(n, 1, 100)) fail(400, 'Choose a limit between 1 and 100')
-    res.json(repo.chat(req.matchId, n))
+    res.json(await repo.chat(req.matchId, n))
   })
   router.post('/chat', requireAuth, async (req, res) => {
     const text = clean(req.body?.text)
     if (!text || text.length > 400) fail(400, 'Messages must contain 1 to 400 characters')
-    const delay = repo.chatDelay(req.user.id)
+    const delay = await repo.chatDelay(req.user.id)
     if (delay) {
       res.set('Retry-After', String(delay))
       fail(429, 'Please wait before sending more messages.')
     }
     const verdict = await ai.moderate(text)
     if (!verdict.allowed) {
-      repo.moderate(req.user.id, verdict.reason)
+      await repo.moderate(req.user.id, verdict.reason)
       fail(422, 'Message blocked by moderation', { reason: verdict.reason })
     }
-    const message = repo.sendChat(req.matchId, req.user, text)
-    bus.publish(req.matchId, { type: 'chat', ...message })
+    const message = await repo.sendChat(req.matchId, req.user, text)
+    await bus.publish(req.matchId, { type: 'chat', ...message })
     res.status(201).json(message)
   })
   router.post('/ask', limit(20, 60000), async (req, res) => {
@@ -187,15 +214,15 @@ export async function createApp(config = settings(), auto = true) {
     )
     res.json({ answer })
   })
-  router.post('/simulate', ...admin, (req, res) => {
+  router.post('/simulate', ...admin, async (req, res) => {
     const { action, value } = req.body || {}
     if (
       !['start', 'pause', 'reset', 'speed'].includes(action) ||
       (action === 'speed' && !integer(value, 100, 3000))
     )
       fail(400, 'Choose a valid action or interval (100–3000 ms)')
-    const match = repo.simulate(req.matchId, action, value)
-    bus.publish(req.matchId, { type: 'scoreboard', match })
+    const match = await repo.simulate(req.matchId, action, value)
+    await bus.publish(req.matchId, { type: 'scoreboard', match })
     if (auto) sim.schedule()
     res.json(match)
   })
@@ -211,7 +238,7 @@ export async function createApp(config = settings(), auto = true) {
     counts.clear()
   }, 350)
   app.get('/api/push/key', (req, res) => res.json({ key: vapid.publicKey }))
-  app.post('/api/push', limit(6, 60000), (req, res) => {
+  app.post('/api/push', limit(6, 60000), async (req, res) => {
     const { endpoint, keys } = req.body || {}
     let u
     try {
@@ -233,12 +260,12 @@ export async function createApp(config = settings(), auto = true) {
       Buffer.from(keys.p256dh, 'base64url').length !== 65
     )
       fail(400, 'Unsupported push subscription')
-    repo.subscribe({ endpoint, keys })
+    await repo.subscribe({ endpoint, keys })
     res.status(201).json({ subscribed: true })
   })
-  app.delete('/api/push', (req, res) => {
+  app.delete('/api/push', async (req, res) => {
     if (!clean(req.body?.endpoint)) fail(400, 'Missing endpoint')
-    repo.unsubscribe(req.body.endpoint)
+    await repo.unsubscribe(req.body.endpoint)
     res.json({ subscribed: false })
   })
   app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }))
@@ -280,7 +307,7 @@ export async function createApp(config = settings(), auto = true) {
       hub.close()
       if (server.listening) await new Promise((done) => server.close(done))
       await bus.close()
-      repo.close()
+      await repo.close()
     },
   }
 }

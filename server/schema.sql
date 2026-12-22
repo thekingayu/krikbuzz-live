@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS moderation(id INTEGER PRIMARY KEY,user_id INTEGER,rea
 CREATE TABLE IF NOT EXISTS model_commentary(match_id TEXT,seq INTEGER,PRIMARY KEY(match_id,seq),FOREIGN KEY(match_id,seq) REFERENCES balls(match_id,seq));
 CREATE TABLE IF NOT EXISTS model_usage(kind TEXT NOT NULL, ts INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT);
+CREATE TABLE IF NOT EXISTS login_challenges(nonce TEXT PRIMARY KEY,expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS subscriptions(endpoint TEXT PRIMARY KEY,data TEXT);
 CREATE TABLE IF NOT EXISTS chat_attempts(user_id INTEGER, ts INTEGER);
 CREATE INDEX IF NOT EXISTS chat_time ON chat_attempts(ts);

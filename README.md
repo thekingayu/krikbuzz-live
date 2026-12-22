@@ -2,7 +2,7 @@
 
 Follow a T20 chase ball by ball, call the next over and ask who turned the game. If your connection drops, open the saved scorecard and catch up on every delivery when you return.
 
-[**Run locally**](#run-locally) · [**Four-minute demo**](EVALUATION.md#a-four-minute-demo) · [**Architecture**](architecture.md) · [**API & WebSocket reference**](docs/reference.md#http-and-websocket-contract) · [**Test results**](EVALUATION.md#measured-locally)
+[**Open live match**](https://krikbuzz-live-delta.vercel.app/live) · [**Run locally**](#run-locally) · [**Four-minute demo**](EVALUATION.md#a-four-minute-demo) · [**Architecture**](architecture.md) · [**API & WebSocket reference**](docs/reference.md#http-and-websocket-contract) · [**Test results**](EVALUATION.md#measured-locally)
 
 ![Simulated match 17 after 13 overs of the chase. Mumbai scored 180 for 5. Delhi are 148 for 1 and need 33 from 42 balls.](docs/match-centre.png)
 
@@ -96,17 +96,18 @@ Every ball gets an immediate local line. To conserve quota, Gemini enriches **a 
 
 ## Test and deploy
 
-**Vercel preview** · Import the repository root with the checked-in [Vercel configuration](vercel.json). The [preview function](api/runtime.js) handles both the REST API and WebSocket upgrades. Each warm instance has its own temporary match, accounts and chat. The public demo admin password is disabled there. For durable history and shared fan sessions, run the Node service on a host with a persistent volume. [Deployment details](docs/reference.md#vercel-preview)
+**[Hosted match](https://krikbuzz-live-delta.vercel.app)** · The [Vercel function](api/runtime.js) handles the API and WebSocket upgrades. Neon Postgres persists fan accounts, the match sequence, chat, prediction settlements and signing keys across instances. The demo administrator password applies only to a local installation. [Deployment details](docs/reference.md#vercel-production)
 
 Run these from the repository root. The latency results below are from local runs on one machine. They describe that setup and do not establish internet performance.
 
 | Command | What it checks | Recorded result |
 | --- | --- | --- |
-| `npm test` | Rules, API contract, permissions, archive, UI calculations and Vercel routes | **44 passed** in 8 files |
+| `npm test` | Rules, API contract, permissions, archive, UI calculations and Vercel routes | **45 passed** in 9 files |
 | `npm run build` | Production build | Root and 10 page URLs |
 | `npm run loadtest` | Running server, 50 clients × 8 balls | **400/400**, maximum 40 ms |
 | `npm run reconnect` | Running server, interrupted connection | Ordered replay through live delivery |
 | `npm run test:traffic` | Accelerated match, innings and game rollover | **12,850** deliveries, maximum 47 ms |
+| `npm run test:postgres` | Two servers on a local test database, cross-instance login, restart and chat | **500/500** deliveries, maximum 206 ms |
 | `npm run test:redis` | Test Redis, two processes and leader loss | **500/500**, maximum 8 ms before failover |
 | `npm run test:gemini` | Commentary, answer, allowed chat and blocked chat | **4/4** in one run. Other attempts saw 503s and timeouts. |
 

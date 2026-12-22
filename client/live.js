@@ -14,7 +14,8 @@ export const save = (key, x) => {
 }
 export const path = '/matches/demo'
 export async function api(url, body, method) {
-  const session = read('session')
+  const signingIn = ['/auth/login', '/auth/signup', '/auth/key'].includes(url)
+  const session = signingIn ? null : read('session')
   const r = await fetch('/api' + url, {
     method: method || (body ? 'POST' : 'GET'),
     headers: {
@@ -22,8 +23,13 @@ export async function api(url, body, method) {
       ...(session ? { Authorization: 'Bearer ' + session.token } : {}),
     },
     body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(9000),
+    signal: AbortSignal.timeout(signingIn ? 20000 : 12000),
+  }).catch((e) => {
+    if (e.name === 'TimeoutError') throw Error('The server took too long. Please retry.')
+    throw Error('Could not reach the match. Check your connection and retry.')
   })
+  if (!r.headers.get('content-type')?.includes('application/json'))
+    throw Error('The match server is temporarily unavailable. Please retry.')
   const data = await r.json()
   if (!r.ok) {
     const msg =
@@ -34,7 +40,8 @@ export async function api(url, body, method) {
           : data.error === 'locked'
             ? 'That over has already started.'
             : data.error
-    if (r.status === 401 && url.startsWith(path)) window.dispatchEvent(new Event('session-expired'))
+    if (r.status === 401 && session?.token && read('session')?.token === session.token)
+      window.dispatchEvent(new Event('session-expired'))
     throw Object.assign(new Error(msg || 'Please try again'), { status: r.status })
   }
   if (url === path + '/ask' && r.headers.get('X-Answer-Source') === 'Gemini') data.generated = true
@@ -77,13 +84,18 @@ export function useLive(onEvent) {
     handler = useRef()
   handler.current = onEvent
   const lastSeq = useRef(
-    cached.current.match ? Math.min(read('seq', cached.current.match.seq), cached.current.match.seq) : 0,
+    cached.current.match
+      ? Math.min(read('seq', cached.current.match.seq), cached.current.match.seq)
+      : 0,
   )
   useEffect(() => {
     if (!match) return
     const data = { match, balls: balls.filter((b) => b.game === match.game) }
-    save('cache', data)
     cached.current = data
+    // A ball, its line and the scoreboard arrive together. Serialize only the
+    // completed snapshot, outside the render that paints the live update.
+    const write = setTimeout(() => save('cache', data), 80)
+    return () => clearTimeout(write)
   }, [match, balls])
   useEffect(() => {
     let stop = false,
@@ -106,9 +118,7 @@ export function useLive(onEvent) {
       if (stop || !navigator.onLine) return later()
       try {
         if (first) {
-          const snapshot = await api(path)
-          const start = snapshot.startSeq - 1
-          const { balls: history } = await api(path + '/balls?since=' + start)
+          const { balls: history, ...snapshot } = await api(path + '?include=balls')
           if (stop) return
           lastSeq.current = snapshot.seq
           save('seq', snapshot.seq)
@@ -161,7 +171,9 @@ export function useLive(onEvent) {
             }
           } else if (m.type === 'commentary') {
             setBalls((a) =>
-              a.map((b) => (b.seq === m.seq ? { ...b, commentary: m.text, generated: m.generated } : b)),
+              a.map((b) =>
+                b.seq === m.seq ? { ...b, commentary: m.text, generated: m.generated } : b,
+              ),
             )
           } else if (m.type === 'innings_summary') {
             setMatch((s) =>
@@ -202,7 +214,8 @@ export function useLive(onEvent) {
     }
   }, [retry])
   function identify(token) {
-    if (socket.current?.readyState === 1) socket.current.send(JSON.stringify({ type: 'auth', token }))
+    if (socket.current?.readyState === 1)
+      socket.current.send(JSON.stringify({ type: 'auth', token }))
   }
   return { match, balls, status, retry: () => setRetry((n) => n + 1), identify }
 }

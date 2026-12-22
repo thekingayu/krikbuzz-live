@@ -2,7 +2,7 @@ import { matchScope, historicalQuestion, withMatch } from './archive.js'
 import { normalizeQuestion, parse, allowedQuestion, getFact, refusal, hindiAnswer } from './questions.js'
 
 // A read-only counterpart of the two repository queries used by the fact builder.
-function localSource(saved) {
+export function localSource(saved) {
   const rows = (m, innings) =>
     saved.filter((b) => b.game === m.game && b.seq <= m.seq && (!innings || b.innings === innings))
   return {

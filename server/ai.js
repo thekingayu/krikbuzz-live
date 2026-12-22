@@ -19,16 +19,28 @@ export function localModerate(text) {
     .toLowerCase()
     .replace(/[\u200b-\u200d]/g, '')
   if (
-    /(.)\1{7,}|(\b\w+\b)(?:\s+\1){4,}|https?:|www\.|buy followers|free money|join my|t\.me\//iu.test(raw)
+    /(.)\1{7,}|(\b\w+\b)(?:\s+\1){4,}|https?:|www\.|buy followers|free money|join my|t\.me\//iu.test(
+      raw,
+    )
   )
     return { allowed: false, reason: 'Spam' }
   const norm = raw
     .replace(
       /[01345789@$!]/g,
       (c) =>
-        ({ 0: 'o', 1: 'i', 3: 'e', 4: 'a', 5: 's', 7: 't', 8: 'b', 9: 'g', '@': 'a', $: 's', '!': 'i' })[
-          c
-        ],
+        ({
+          0: 'o',
+          1: 'i',
+          3: 'e',
+          4: 'a',
+          5: 's',
+          7: 't',
+          8: 'b',
+          9: 'g',
+          '@': 'a',
+          $: 's',
+          '!': 'i',
+        })[c],
     )
     .replace(/(.)\1{2,}/g, '$1')
   const compact = norm.replace(/[^a-z]/g, '')
@@ -40,7 +52,9 @@ export function localModerate(text) {
   )
     return { allowed: false, reason: 'Threat' }
   if (
-    /worthlesspieceof|youaretrash|youareworthless|youpieceofgarbage|patheticexcusefor/.test(compact) ||
+    /worthlesspieceof|youaretrash|youareworthless|youpieceofgarbage|patheticexcusefor/.test(
+      compact,
+    ) ||
     /fuck|bitch|asshole|bastard|bullshit|dickhead|motherf|nigg[ae]|faggot|cunt|whore|porn|nudes|sexchat|ch[uo]+t[iy]+a|chutiy|chutiye|chutiya|madarchod|maderchod|bhenchod|behnchod|behanchod|gaandu|madar?cho+d|bhencho+d|behencho+d|gand[uoo]|gaandu|harami|bhosd|randi|chodunga|fukyou/.test(
       compact,
     ) ||
@@ -93,7 +107,7 @@ export function createAI(config, provider, reserve = () => true) {
           : prompt === summaryPrompt
             ? 'summary'
             : 'ask'
-    if (Date.now() < cooldown || !reserve(kind)) {
+    if (Date.now() < cooldown || !(await reserve(kind))) {
       calls.skipped++
       return null
     }
@@ -144,7 +158,8 @@ export function createAI(config, provider, reserve = () => true) {
   }
   async function moderate(text) {
     const local = localModerate(text)
-    if (!local.allowed || /^(?:what a hit|kill it|bowler got smashed)[.! ]*$/i.test(text)) return local
+    if (!local.allowed || /^(?:what a hit|kill it|bowler got smashed)[.! ]*$/i.test(text))
+      return local
     const r = await generate(
       moderationPrompt,
       { text },
@@ -164,14 +179,14 @@ export function createAI(config, provider, reserve = () => true) {
     if (scope.invalid) return refusal
     const basic = normalizeQuestion(scope.question)
     if (!basic) return refusal
-    const snapshot = repo.snapshot(id)
+    const snapshot = await repo.snapshot(id)
     const game = scope.offset
-      ? repo.previousGame(id, snapshot.game, scope.offset)
+      ? await repo.previousGame(id, snapshot.game, scope.offset)
       : (scope.game ?? snapshot.game)
     const archived = game !== snapshot.game
-    if (!game || game > snapshot.game || (archived && !repo.recorded(id, game)))
+    if (!game || game > snapshot.game || (archived && !(await repo.recorded(id, game))))
       return unavailable(scope)
-    const m = archived ? repo.replay(id, game) : snapshot
+    const m = archived ? await repo.replay(id, game) : snapshot
     const q = historicalQuestion(basic, archived)
     const label = (s) => (archived ? withMatch(s, m.game) : s)
     const start = Date.now()
@@ -190,13 +205,19 @@ export function createAI(config, provider, reserve = () => true) {
       if (intents.includes(pick?.intent)) intent = pick.intent
     }
     if (!allowedQuestion(intent, name, q)) return refusal
-    const fact = getFact(intent, m, repo, q, name)
+    const facts = repo.facts ? await repo.facts(m) : repo
+    const fact = getFact(intent, m, facts, q, name)
     if (!fact) return refusal
     if (lang === 'hi-IN' || /[\u0900-\u097f]/.test(question)) {
-      const hi = hindiAnswer(intent, m, repo, q)
+      const hi = hindiAnswer(intent, m, facts, q)
       if (hi) return label(hi)
     }
-    const line = await generate(factsPrompt, { fact }, null, Math.max(1, 3990 - (Date.now() - start)))
+    const line = await generate(
+      factsPrompt,
+      { fact },
+      null,
+      Math.max(1, 3990 - (Date.now() - start)),
+    )
     if (safe(line, fact)) {
       onModel?.()
       return label(line)

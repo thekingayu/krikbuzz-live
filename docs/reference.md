@@ -66,6 +66,7 @@ Routes return JSON. Send `Authorization: Bearer <token>` for user actions. Login
 | Method | Route | Body or result |
 | --- | --- | --- |
 | GET | /api/health, /api/metrics | Health and dispatch statistics |
+| GET | /api/auth/key | Public JWK and a single-use 90-second browser challenge |
 | POST | /api/auth/signup | email, name, password |
 | POST | /api/auth/login | email, password |
 | GET | /api/auth/me | Signed-in user |
@@ -150,15 +151,17 @@ npm run test:traffic
 npm run test:redis
 ```
 
-### Vercel preview
+### Vercel production
 
 Import the repository root on Vercel with Fluid compute enabled. Keep the Vite framework and the commands from [vercel.json](../vercel.json). Both npm manifests select Node 24.x, a supported version for the locked `better-sqlite3` native binary. Vite builds the page documents into `dist`. Clean URLs serve routes such as `/analytics` directly.
 
-The [function entry point](../api/runtime.js) exports one HTTP server with Express and the WebSocket upgrade listener. The rewrites send `/api/*` and `/ws` to it. Vercel owns the listener. The [preview settings](../server/vercel.js) keep the database in memory, generate a signing key per instance and ignore local Redis and file paths. To enable administrator access, set a private `ADMIN_PASSWORD` different from the published demo password. Configure Gemini only through server-side environment variables.
+For production, attach a Neon Postgres database to the production environment before deploying. Vercel supplies the pooled `DATABASE_URL`. Co-locate the database and function region. The [function entry point](../api/runtime.js) exports an HTTP server with Express and the WebSocket upgrade listener. The [shared repository](../server/postgres.js) creates its tables on first start. It uses a shared signing secret, salted bcrypt hashes, single-use login challenges and a transactionally stored match cursor. The browser encrypts its password field before sending it over HTTPS. Contract clients can still use the documented JSON form over TLS.
 
-A new instance starts a separate simulation. Its database, users, picks, model limits and subscriptions are temporary. The simulator can pause without active requests. WebSocket connections have a [function duration limit](https://vercel.com/docs/functions/websockets). The client retries, but [function-local storage](https://vercel.com/docs/functions/runtimes) cannot guarantee replay across instances. Use a persistent host with the container below for an always-on match and durable accounts.
+Set a unique private `ADMIN_PASSWORD` to enable hosted administration. The public local password is disabled. Keep `JWT_SECRET` stable if overriding the generated secret. Configure Gemini only through server-side environment variables. A TLS Redis URL enables optional event notifications. Without Redis each active gateway still polls the committed Postgres journal.
 
-After deployment, check `/api/health` and `/api/matches/demo`. Set `BASE_URL` to the HTTPS deployment origin and run `npm run reconnect` to check WebSocket replay and live delivery.
+Vercel production requires shared Postgres. An isolated non-production preview without a database uses temporary storage. [Function duration limits](https://vercel.com/docs/functions/websockets) can cause periodic reconnects. Replay uses the shared sequence. An idle function can sleep until the next request or connection. Use an always-on Node host for continuous unattended simulation.
+
+After deployment check `/api/health` and `/api/matches/demo`. Set `BASE_URL` to the HTTPS deployment origin and run `npm run reconnect` and `npm run loadtest`. For an independent two-process test, supply `TEST_DATABASE_URL` pointing at an isolated localhost Postgres database and run `npm run test:postgres`. This test creates data and resets the simulated match in the test database.
 
 ### Containers
 
