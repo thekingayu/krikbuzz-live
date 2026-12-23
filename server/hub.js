@@ -83,7 +83,7 @@ export function createHub(server, repo, authenticate, origins) {
   })
   let slot = 0
   async function connect(ws, id, since, compact) {
-    ws.alive = true
+    ws.lastPong = Date.now()
     ws.compact = compact
     const group = channels.get(id) || new Set()
     channels.set(id, group)
@@ -123,13 +123,15 @@ export function createHub(server, repo, authenticate, origins) {
     const gate = replayGate(since, send)
     ws.gate = gate
     group.add(ws)
+    repo.viewerChange?.()
     ws.on('pong', () => {
-      ws.alive = true
+      ws.lastPong = Date.now()
     })
     ws.on('error', () => ws.terminate())
     ws.on('close', () => {
       clearTimeout(flushTimer)
       group.delete(ws)
+      repo.viewerChange?.()
     })
     ws.on('message', async (data) => {
       try {
@@ -212,18 +214,22 @@ export function createHub(server, repo, authenticate, origins) {
       if (latency >= 1000) log('ball.slow', { seq: event.seq, latency })
     }
   }
+  // A protocol ping checks the return path between deliveries, even when a
+  // viewer only watches. Keep the application-level heartbeat at 20 seconds.
+  let beat = 0
   const heartbeat = setInterval(() => {
-    const ping = JSON.stringify({ type: 'ping', ts: Date.now() })
+    const now = Date.now()
+    const ping = ++beat % 10 === 0 ? JSON.stringify({ type: 'ping', ts: now }) : null
     for (const ws of wss.clients) {
-      if (!ws.alive) {
+      if (ws.readyState !== WebSocket.OPEN) continue
+      if (now - ws.lastPong > 30000) {
         ws.terminate()
         continue
       }
-      ws.alive = false
       ws.ping()
-      ws.send(ping)
+      if (ping) ws.send(ping)
     }
-  }, 20000)
+  }, 2000)
   return {
     receive,
     metrics,

@@ -86,7 +86,7 @@ flowchart LR
   App --- Cache["Offline scorecard"]
 ```
 
-Production uses shared Postgres and Vercel. The local server defaults to SQLite WAL. Redis can wake subscribers earlier. Every browser checks the running score against the server’s totals. Full scorecards arrive at over boundaries and after replay. The heart next to **Made with love by Ayush** respects reduced-motion preferences.
+Production uses shared Postgres and Vercel. The local server defaults to SQLite WAL. Active gateways can subscribe to committed balls over a direct Neon connection. The journal recovers missed events. Redis is optional. Every browser checks the running score against the server’s totals. Full scorecards arrive at over boundaries and after replay. The heart next to **Made with love by Ayush** respects reduced-motion preferences.
 
 The server stores each delivery, commentary line and any points due in a single transaction. The live score goes out as soon as that transaction commits. Optional model updates follow separately.
 
@@ -98,7 +98,7 @@ For overrides, copy [`.env.example`](.env.example) to a private `.env` beside `p
 
 | Variables | Defaults and use |
 | --- | --- |
-| `DATABASE_URL` | Pooled Postgres connection for hosted production. Keep this server-side. |
+| `DATABASE_URL` · `DATABASE_URL_UNPOOLED` | Pooled Postgres queries and an optional direct listener for committed deliveries. Keep both server-side. |
 | `PORT` · `DB_PATH` · `BALL_INTERVAL_MS` | Port 3000, SQLite at `./data/krikbuzz.db`, one ball every 2500 ms |
 | `ADMIN_EMAIL` · `ADMIN_PASSWORD` · `JWT_SECRET` | Local demo account and an automatically generated signing secret |
 | `GEMINI_API_KEY` · `GEMINI_MODEL` | Optional server-side Gemini calls. The configured model defaults to `gemini-3.5-flash-lite`. |
@@ -138,10 +138,10 @@ Run these from the repository root. The latency results below are from local run
 | --- | --- | --- |
 | `npm test` | Rules, API contract, permissions, archive, UI calculations and Vercel routes | **57 passed** in 12 files |
 | `npm run build` | Production build | Root and 10 page URLs |
-| `npm run loadtest` | Running server, 50 clients × 8 balls | **400/400**, maximum upper bounds of 10 ms (default) and 8 ms (compact) |
+| `npm run loadtest` | Running server, 50 clients × 8 balls | **400/400**, maximum upper bounds of 8 ms (default) and 10 ms (compact) |
 | `npm run reconnect` | Running server, interrupted connection | Ordered replay through live delivery |
 | `npm run test:traffic` | Accelerated match, innings and game rollover | **12,100** deliveries, maximum 22 ms |
-| `npm run test:postgres` | Two servers on a local test database, cross-instance login, restart and chat | **500/500** deliveries, maximum 151 ms |
+| `npm run test:postgres` | Two servers on a local test database, cross-instance login, restart and chat | **500/500** deliveries, maximum 19 ms |
 | `npm run test:redis` | Test Redis, two processes and leader loss | **500/500**, maximum 8 ms before failover |
 | `npm run test:gemini` | Commentary, answer, allowed chat and blocked chat | **4/4** in one run. Other attempts saw 503s and timeouts. |
 

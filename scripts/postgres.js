@@ -8,7 +8,12 @@ import { protectLogin } from '../client/password.js'
 const database = process.env.TEST_DATABASE_URL
 if (!database || !['127.0.0.1', 'localhost'].includes(new URL(database).hostname))
   throw Error('Use TEST_DATABASE_URL with an isolated, local test Postgres instance')
-const env = { DATABASE_URL: database, BALL_INTERVAL_MS: '250', ADMIN_PASSWORD: randomUUID() }
+const env = {
+  DATABASE_URL: database,
+  DATABASE_URL_UNPOOLED: database,
+  BALL_INTERVAL_MS: '250',
+  ADMIN_PASSWORD: randomUUID(),
+}
 const servers = [],
   urls = [],
   sockets = []
@@ -90,6 +95,8 @@ try {
     })
   }
   await wait(() => groups.every((g) => g.ready))
+  await sleep(200)
+  for (const i of [0, 1]) assert.equal((await call(i, 'metrics')).pushListener, true)
   for (const [i, ws] of sockets.entries())
     assert.equal(ws.extensions.includes('permessage-deflate'), i % 4 < 2)
   await call(1, path + '/chat', { text: 'What a hit!' }, token, 201)

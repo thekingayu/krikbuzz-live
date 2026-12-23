@@ -432,19 +432,25 @@ export async function postgres(config) {
       // Keep the transition atomic while saving three trips to the pooler.
       // Allocate the journal ID under the same lock as non-ball publications.
       const due = ball.ts + m.speed
+      const immediate = events.slice(0, events.findIndex((e) => e.type === 'ball') + 1)
       const [{ id }] = await q(
         `WITH stored AS (
            INSERT INTO kb_balls VALUES ($1,$2,$3)
          ), updated AS (
            UPDATE kb_state SET snapshot=$4,due=$5 WHERE id='demo'
-         ), locked AS MATERIALIZED (SELECT pg_advisory_xact_lock(70004))
-         INSERT INTO kb_events(events) SELECT $6::jsonb FROM locked RETURNING id`,
+         ), locked AS MATERIALIZED (SELECT pg_advisory_xact_lock(70004)),
+         published AS (
+           INSERT INTO kb_events(events) SELECT $6::jsonb FROM locked RETURNING id
+         )
+         SELECT id, pg_notify('kb_live_ball',json_build_object('id',id,'events',$7::json)::text)
+         FROM published`,
         m.seq,
         m.game,
         { ...ball, commentary: line, generated: 0 },
         m,
         due,
         JSON.stringify(events),
+        JSON.stringify(immediate),
       )
       return { ball, summary, due, batch: { id, events } }
     })
@@ -462,12 +468,82 @@ export async function postgres(config) {
     sub
   const topic = (config.redisPrefix || 'krikbuzz:') + 'pg-commit'
   const warn = (e) => log('shared.error', { code: e.code || e.name })
+  // LISTEN needs a session connection. Keep at most one per active gateway.
+  // Only the public over marker and delivery travel in this notification.
+  // Postgres releases it on commit. Durable catch-up stays on the pooled URL.
+  let listener,
+    reconnect,
+    idle,
+    early = 0,
+    listening = false
+  function disconnect() {
+    clearTimeout(reconnect)
+    clearTimeout(idle)
+    const client = listener
+    listener = null
+    listening = false
+    client?.end().catch(warn)
+  }
+  function listen() {
+    clearTimeout(idle)
+    if (!config.listenerDatabase || stopped || listener || !viewers()) return
+    const client = new pg.Client({
+      connectionString: config.listenerDatabase,
+      connectionTimeoutMillis: 4000,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 1000,
+    })
+    listener = client
+    function lost() {
+      if (listener !== client) return
+      disconnect()
+      if (!stopped && viewers()) reconnect = setTimeout(listen, 5000)
+    }
+    client.on('error', lost)
+    client.on('end', lost)
+    client.on('notification', ({ payload }) => {
+      if (stopped || client !== listener || !viewers()) return
+      try {
+        const batch = JSON.parse(payload)
+        if (batch.id <= cursor) return
+        if (batch.id === cursor + 1 && batch.id !== early) {
+          inFlight = null
+          for (const e of batch.events) {
+            if (e.type === 'ball') e.viaNotify = true
+            receive('demo', JSON.stringify(e), e, batch.id)
+          }
+          early = batch.id
+        }
+      } catch (e) {
+        warn(e)
+      }
+      drain(true).catch(warn)
+    })
+    client
+      .connect()
+      .then(() => client.query('LISTEN kb_live_ball'))
+      .then(() => {
+        if (client === listener) listening = true
+      })
+      .catch(lost)
+  }
+  repo.viewerChange = () => {
+    if (viewers()) listen()
+    else if (!stopped) {
+      clearTimeout(idle)
+      idle = setTimeout(disconnect, 4000)
+      idle.unref()
+    }
+  }
   // Redis carries a wake-up signal only. A slow/unavailable subscriber always
   // catches up through the Postgres journal. Never publish tokens or fan data.
   function deliver(batch) {
     if (stopped || batch.id <= cursor) return
     inFlight = null
-    for (const e of batch.events) receive('demo', JSON.stringify(e), e, batch.id)
+    for (const e of batch.events) {
+      if (batch.id === early && (e.type === 'ball' || e.type === 'over_start')) continue
+      receive('demo', JSON.stringify(e), e, batch.id)
+    }
     cursor = batch.id
   }
   function wake(batch) {
@@ -510,8 +586,10 @@ export async function postgres(config) {
       }
     },
     leads: () => serving,
+    listening: () => listening,
     async close() {
       stopped = true
+      disconnect()
       clearInterval(timer)
       pub?.disconnect()
       sub?.disconnect()

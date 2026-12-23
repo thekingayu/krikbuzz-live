@@ -38,6 +38,7 @@ const sockets = [],
   creationTimes = new Map(),
   caughtUp = new Set()
 let ready = 0,
+  notified = 0,
   maxDispatchMs = 0,
   maxWireBoundMs = 0,
   first
@@ -69,6 +70,7 @@ await new Promise((resolve, reject) => {
         last[i] = m.seq
         if (first && m.seq >= first && m.seq < first + sample) {
           const received = now() + clock.max
+          if (m.viaNotify) notified++
           const elapsed = Math.ceil(received - m.ts)
           if (Number.isSafeInteger(m.dispatchedAt)) {
             maxDispatchMs = Math.max(maxDispatchMs, m.dispatchedAt - m.ts)
@@ -108,6 +110,7 @@ console.log(
     last: first + sample - 1,
     deliveries: latencies.length,
     underOneSecond: latencies.length - late,
+    notified,
     maxDispatchMs,
     maxWireBoundMs,
     clockOffsetBoundsMs: clock,

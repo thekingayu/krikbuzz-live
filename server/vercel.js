@@ -30,6 +30,7 @@ export async function createPreview(env = process.env) {
       password && password !== 'Admin@12345' ? password : randomBytes(32).toString('hex'),
   })
   config.database = database
+  config.listenerDatabase = database && (env.DATABASE_URL_UNPOOLED || env.POSTGRES_URL_NON_POOLING)
   config.explicitAdmin = Boolean(password && password !== 'Admin@12345')
   const runtime = await createApp(config)
   runtime.server.prependListener('request', (req) => restoreRoute(req, false))
