@@ -23,8 +23,76 @@ function client() {
   })
   const send = (m) => socket.onmessage({ data: JSON.stringify(m) })
   send({ type: 'scoreboard', caughtUp: 0, match: { game: 1, seq: 0, startSeq: 1, speed: 2500 } })
-  return { send, fetchScore, match: () => displayed, stop: stream.stop }
+  return { send, fetchScore, close: socket.close, match: () => displayed, stop: stream.stop }
 }
+
+function single(rows) {
+  const b = delivery({ seq: rows.length, game: 1, id: 'demo' }, scoreboard(rows), () => 0.5)
+  rows.push(b)
+  return { type: 'ball', ...b, score: [rows.length, 0, rows.length] }
+}
+
+it('recovers an overdue ball by HTTP and accepts the next ball on the same socket', async () => {
+  vi.useFakeTimers()
+  const c = client()
+  try {
+    const rows = []
+    c.send(single(rows))
+    const late = single(rows)
+    c.fetchScore.mockResolvedValueOnce({
+      ...c.match(),
+      seq: 2,
+      scoreboard: scoreboard(rows),
+      balls: [rows[1]],
+    })
+    await vi.advanceTimersByTimeAsync(2750)
+    expect(c.fetchScore).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(100)
+    expect(c.fetchScore).toHaveBeenCalledWith(1, expect.anything())
+    const recovered = c.match()
+    expect(recovered.scoreboard.runs).toBe(2)
+    await vi.advanceTimersByTimeAsync(850)
+    c.send(late)
+    expect(c.match()).toBe(recovered)
+    await vi.advanceTimersByTimeAsync(1300)
+    c.send(single(rows))
+    expect(c.match().scoreboard.runs).toBe(3)
+    expect(c.close).not.toHaveBeenCalled()
+    expect(c.fetchScore).toHaveBeenCalledTimes(1)
+  } finally {
+    c.stop()
+    vi.useRealTimers()
+  }
+})
+
+it('ignores a late HTTP response when the socket advances first', async () => {
+  vi.useFakeTimers()
+  const c = client()
+  try {
+    const rows = []
+    let done
+    c.fetchScore.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          done = resolve
+        }),
+    )
+    c.send(single(rows))
+    await vi.advanceTimersByTimeAsync(2850)
+    c.send(single(rows))
+    const live = c.match()
+    done({ ...live, balls: [rows[1]] })
+    await vi.advanceTimersByTimeAsync(1100)
+    expect(c.match()).toBe(live)
+    expect(c.close).not.toHaveBeenCalled()
+    c.send({ type: 'scoreboard', match: { ...live, status: 'paused' } })
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(c.fetchScore).toHaveBeenCalledTimes(1)
+  } finally {
+    c.stop()
+    vi.useRealTimers()
+  }
+})
 
 it('updates the full card from each ball through both innings and the next game', () => {
   const c = client()

@@ -117,6 +117,15 @@ Every ball gets an immediate local line. To conserve quota, Gemini enriches **a 
 
 [Production test runs](https://github.com/thekingayu/krikbuzz-live/actions/workflows/live-check.yml) · [Load test source](scripts/loadtest.js) · [Reconnect protocol](architecture.md#reconnect-and-replay)
 
+The [six-run production check for 96be95b](https://github.com/thekingayu/krikbuzz-live/actions/runs/51279477100) passed **2,400 of 2,400** receipts within one second. Reconnecting also returned every missed ball in order.
+
+| Production stream | Under one second | Slowest receipt in each run, upper bound |
+| --- | ---: | --- |
+| Standard WebSocket | 1,200 / 1,200 | 107 ms · 98 ms · 534 ms |
+| Compact WebSocket used by the app | 1,200 / 1,200 | 158 ms · 90 ms · 95 ms |
+
+Results vary by connection. Two follow-up runs from a separate network measured **398/400** and **400/400** within the limit. During the first, the server dispatched every ball within 16 ms. To handle a delayed frame, the browser now checks for overdue balls over HTTPS while keeping the socket open. The benchmark counts WebSocket messages only.
+
 The benchmark opens **50 WebSockets** and waits for every replay acknowledgement. It checks the same eight consecutive balls on each connection. A sequence gap, duplicate, disconnection or any delivery with a latency upper bound of **1,000 ms or more** fails the run. The clock calibration uses five round trips. Results include the median, 95th percentile and slowest receipt. The server also timestamps dispatch to distinguish database delays from transport latency. Only end-to-end time determines a pass. Internet conditions affect the measurements.
 
 ```sh
@@ -136,7 +145,7 @@ Run these from the repository root. The latency results below are from local run
 
 | Command | What it checks | Recorded result |
 | --- | --- | --- |
-| `npm test` | Rules, API contract, permissions, archive, UI calculations and Vercel routes | **57 passed** in 12 files |
+| `npm test` | Rules, API contract, permissions, archive, UI calculations and Vercel routes | **59 passed** in 12 files |
 | `npm run build` | Production build | Root and 10 page URLs |
 | `npm run loadtest` | Running server, 50 clients × 8 balls | **400/400**, maximum upper bounds of 8 ms (default) and 10 ms (compact) |
 | `npm run reconnect` | Running server, interrupted connection | Ordered replay through live delivery |

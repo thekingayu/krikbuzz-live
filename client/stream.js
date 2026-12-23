@@ -20,7 +20,7 @@ export function startStream({
   let head = oldCache ? null : initial
   let history = head ? initialBalls.slice() : []
   let seq = head?.seq ?? 0
-  let ws, reconnect, watch, poll, request
+  let ws, reconnect, watch, probe, poll, request
   let stopped = false,
     attempt = 0,
     syncing = true,
@@ -29,11 +29,23 @@ export function startStream({
   let lastProgress = Date.now()
   const staleMs = () =>
     head?.status === 'paused' ? 20000 : Math.max(3700, (head?.speed || 2500) + 1300)
-  const arm = () => {
+  const arm = (expectBall = false) => {
     clearTimeout(watch)
-    if (!stopped && online()) watch = setTimeout(stale, staleMs())
+    clearTimeout(probe)
+    if (stopped || !online()) return
+    watch = setTimeout(stale, staleMs())
+    // A delayed WebSocket frame can hold up everything behind it. Race one
+    // score read over HTTPS only after a live ball misses its usual cadence.
+    // Stagger the reads across fans and leave the hard stall timer in place.
+    if (expectBall && head.status === 'live') {
+      probe = setTimeout(() => {
+        if (!syncing && !backingUp && head.status === 'live' && !globalThis.document?.hidden)
+          refresh(true)
+      }, (head.speed || 2500) + 280 + Math.random() * 60)
+    }
   }
   function drop() {
+    clearTimeout(probe)
     const old = ws
     ws = null
     if (old) {
@@ -59,21 +71,21 @@ export function startStream({
     refresh()
     arm()
   }
-  function healthy() {
+  function healthy(expectBall = false) {
     lastProgress = Date.now()
     backingUp = false
     attempt = 0
     clearTimeout(poll)
-    arm()
+    arm(expectBall)
     status('live')
   }
-  function refresh() {
+  function refresh(early = false) {
     if (request || stopped || !online()) return
     clearTimeout(poll)
     const after = head?.seq ?? 0
     const controller = new AbortController()
     request = controller
-    const limit = setTimeout(() => controller.abort(), head ? 4300 : 10000)
+    const limit = setTimeout(() => controller.abort(), early ? 800 : head ? 4300 : 10000)
     Promise.resolve()
       .then(() => fetchScore(after, controller.signal))
       .then((data) => {
@@ -128,7 +140,15 @@ export function startStream({
         return stale()
       }
       if (m.type === 'ball') {
-        if (m.seq <= seq) return
+        if (m.seq <= seq) {
+          // HTTPS won. Acknowledge the socket's progress exactly once without
+          // playing the ball twice or moving the score backwards.
+          if (!syncing && m.seq === seq && m.seq > socketSeq && head.seq === seq) {
+            socketSeq = seq
+            healthy(true)
+          }
+          return
+        }
         if (m.seq !== seq + 1) return stale()
         seq = m.seq
         if (syncing) missed++
@@ -158,7 +178,7 @@ export function startStream({
           }
           socketSeq = seq
           emit({ type: 'scoreboard', match: head })
-          healthy()
+          healthy(true)
         }
       } else if (m.type === 'scoreboard') {
         if (m.match.seq > seq) return stale()
