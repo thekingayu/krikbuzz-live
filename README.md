@@ -113,7 +113,7 @@ For overrides, copy [`.env.example`](.env.example) to a private `.env` beside `p
 
 Create a key in [Google AI Studio](https://aistudio.google.com/api-keys) under a project whose billing tier you have checked. Set `GEMINI_API_KEY` locally and restart. Run `npm run test:gemini` for four real checks using synthetic inputs. This uses provider quota. Once enabled, relevant cricket details, chat text or questions may reach Google.
 
-Every ball gets an immediate local line. To conserve quota, Gemini enriches **a sample** of deliveries. The Gemini badge identifies accepted model text. A timeout, exhausted budget or failed validation leaves the local result in place.
+Every ball gets an immediate line from a [reviewed library of Gemini phrases](shared/cricket.js), filled in from that delivery’s facts. Gemini also rewrites **a sample** of deliveries live. Only a verified live rewrite receives a Gemini badge. This keeps the feed moving when the free quota runs out.
 
 [All environment variables](docs/reference.md#configuration) · [Gemini setup and limits](docs/reference.md#free-tier-gemini-setup) · [Original artwork](ARTWORK.md)
 
@@ -149,12 +149,12 @@ Run these from the repository root. The latency results below are from local run
 
 | Command | What it checks | Recorded result |
 | --- | --- | --- |
-| `npm test` | Rules, API contract, permissions, archive, voice, UI calculations and Vercel routes | **61 passed** in 12 files |
+| `npm test` | Rules, API contract, permissions, archive, voice, UI calculations and Vercel routes | **62 passed** in 12 files |
 | `npm run build` | Production build | Root and 10 page URLs |
 | `npm run loadtest` | Running server, 50 clients × 8 balls | **400/400**, maximum upper bounds of 8 ms (default) and 10 ms (compact) |
 | `npm run reconnect` | Running server, interrupted connection | Ordered replay through live delivery |
 | `npm run test:traffic` | Accelerated match, innings and game rollover | **12,100** deliveries, maximum 22 ms |
-| `npm run test:postgres` | Two servers on a local test database, cross-instance login, quota limits, restart and chat | **500/500** deliveries, maximum 45 ms |
+| `npm run test:postgres` | Two servers on a local test database, cross-instance login, quota limits, restart and chat | **500/500** deliveries, maximum 41 ms |
 | `npm run test:redis` | Test Redis, two processes and leader loss | **500/500**, maximum 8 ms before failover |
 | `npm run test:gemini` | Commentary, answer, allowed chat and blocked chat | **4/4** in one run. Other attempts saw 503s and timeouts. |
 

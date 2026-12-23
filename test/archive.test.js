@@ -90,6 +90,11 @@ it('tracks a persistent call budget and protects time for interactive requests',
     expect(take('moderation', 300001)).toBe(true)
     expect(take('ask', 300002)).toBe(false)
     expect(take('ask', 90000000)).toBe(true)
+    expect(take('moderation', 90000001)).toBe(true)
+    expect(take('commentary', 90000002)).toBe(true)
+    expect(take('summary', 90000003)).toBe(false)
+    expect(take('voice', 90000004)).toBe(true)
+    expect(take('ask', 90000005)).toBe(false)
   } finally {
     await svc.close()
   }

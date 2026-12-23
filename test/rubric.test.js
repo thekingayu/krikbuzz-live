@@ -7,12 +7,29 @@ import { settings } from '../server/config.js'
 import { createAI, refusal, localModerate } from '../server/ai.js'
 import { safeFact, safeCommentary } from '../server/grounding.js'
 import { scoreboard, delivery } from '../server/score.js'
+import { template } from '../shared/cricket.js'
 import { repository } from '../server/repository.js'
 
 const cfg = { ...settings({}), dbPath: ':memory:' }
 const path = '/api/matches/demo'
 const provider = (fn) => ({ models: { generateContent: vi.fn(fn) } })
 afterEach(() => vi.useRealTimers())
+
+it('renders grounded instant commentary for every simulator outcome, including extras', () => {
+  const card = scoreboard([])
+  for (const x of [0, 0.04, 0.05, 0.07, 0.1, 0.7]) {
+    for (const y of [0, 0.4, 0.75, 0.823, 0.85, 0.98]) {
+      for (let seq = 0; seq < 3; seq++) {
+        const values = [x, y, seq / 3]
+        const b = delivery({ seq, game: 1, id: 'demo' }, card, () => values.shift())
+        const line = template(b)
+        expect(line).not.toMatch(/BAT|BOWL|RUNS|undefined|NaN/)
+        expect(safeCommentary(line, b), line).toBe(true)
+        expect(template(b, true)).toBeTruthy()
+      }
+    }
+  }
+})
 
 it('limits voice to a small PCM recording and returns editable text only', async () => {
   const svc = await createApp(cfg, false)

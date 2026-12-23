@@ -247,12 +247,16 @@ export function repository(config) {
   const reserveModel = atomic((kind, now, cap, spacing) => {
     run('DELETE FROM model_usage WHERE ts<=?', now - 86400000)
     const day = one(
-      'SELECT COUNT(*) n, SUM(ts>?) recent, MAX(CASE WHEN kind=? THEN ts END) last FROM model_usage',
+      `SELECT COUNT(*) n, SUM(ts>?) recent, MAX(CASE WHEN kind=? THEN ts END) last,
+       SUM(kind IN ('commentary','summary')) automatic FROM model_usage`,
       now - 60000,
       kind,
     )
     if (day.n >= cap || day.recent >= 6) return false
-    if ((kind === 'commentary' || kind === 'summary') && day.n >= Math.ceil(cap / 2)) return false
+    if (
+      (kind === 'commentary' || kind === 'summary') &&
+      (day.automatic >= Math.ceil(cap / 2) || day.n >= cap - Math.min(6, Math.floor(cap / 4)))
+    ) return false
     if (kind === 'commentary' && day.last != null && now - day.last < spacing) return false
     run('INSERT INTO model_usage(kind,ts) VALUES (?,?)', kind, now)
     return true

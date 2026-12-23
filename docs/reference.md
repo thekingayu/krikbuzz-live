@@ -54,7 +54,7 @@ Copy [`.env.example`](../.env.example) to `.env` only when overriding defaults. 
 | REDIS_PREFIX | Empty | Shared key and channel prefix. Use a distinct value for each deployment sharing a Redis server |
 | GEMINI_API_KEY | Empty | Enables server-side Gemini features |
 | GEMINI_MODEL | gemini-3.5-flash-lite | Model for optional generation |
-| GEMINI_DAILY_CAP | 48 | Local rolling 24-hour request cap, persisted in SQLite. A maximum of six attempts per minute applies. Background generation stops once half the budget is used to prioritize questions and chat |
+| GEMINI_DAILY_CAP | 48 | Rolling 24-hour request cap in SQLite or shared Postgres. At most six calls per minute. The default limits background generation to 24 calls and reserves the last six calls for interactive use. |
 | GEMINI_COMMENTARY_SECONDS | 150 | Minimum time between attempts to enrich commentary. The single-instance server skips automatic generation when no fans are connected |
 | VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY | Generated and stored in SQLite | Set both together for stable subscriptions across databases |
 | VAPID_SUBJECT | mailto: plus admin email | Contact URI for Web Push |
