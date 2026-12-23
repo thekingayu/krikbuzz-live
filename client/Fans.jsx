@@ -369,7 +369,7 @@ export function Chat({ state, user, login, notify, compact }) {
     try {
       const msg = await api(path + '/chat', { text: draft })
       state.setData((a) => (a?.some((m) => m.id === msg.id) ? a : [...(a || []), msg].slice(-100)))
-      setDraft('')
+      setDraft((current) => (current === draft ? '' : current))
     } catch (err) {
       notify(err.message)
     } finally {
@@ -418,8 +418,8 @@ export function Chat({ state, user, login, notify, compact }) {
             placeholder="Say something…"
             maxLength={400}
           />
-          <button className="primary" disabled={busy || !draft.trim()} aria-label="Send">
-            <Send size={18} />
+          <button className="primary" disabled={busy || !draft.trim()} aria-label={busy ? 'Sending' : 'Send'}>
+            {busy ? '…' : <Send size={18} />}
           </button>
         </form>
       ) : (

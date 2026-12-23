@@ -95,6 +95,27 @@ it('isolates AI answers to stored facts, including with a slow or incorrect prov
     r.close()
   }
 })
+it('bounds quota waits and never calls the provider without a reservation', async () => {
+  const r = repository(cfg)
+  try {
+    r.tick(() => 0.5)
+    vi.useFakeTimers()
+    const p = provider(async () => ({ text: 'unreserved' }))
+    const ai = createAI(cfg, p, () => new Promise(() => {}))
+    const answer = ai.ask(r, 'demo', 'What is the score?')
+    const message = ai.moderate('Beautiful batting today')
+    await vi.advanceTimersByTimeAsync(501)
+    expect((await message).allowed).toBe(true)
+    expect(await answer).toContain('1/0')
+    const down = createAI(cfg, p, async () => { throw Error('Quota database busy') })
+    expect((await down.moderate('A great shot')).allowed).toBe(true)
+    expect((await down.moderate('you idiot')).allowed).toBe(false)
+    expect(p.models.generateContent).not.toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+    r.close()
+  }
+})
 it('honours AI moderation and excludes known benign sport phrases', async () => {
   const p = provider(async () => ({ text: JSON.stringify({ allowed: false, reason: 'Abuse' }) }))
   const ai = createAI(cfg, p)

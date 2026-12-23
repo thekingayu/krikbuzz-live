@@ -226,6 +226,8 @@ These application limits help conserve quota. The provider controls actual avail
 
 ## Identity and fan chat
 
+The hosted database runs each chat rate check and each Gemini budget reservation as a single statement. A suspended worker cannot hold the quota lock between requests. If the budget check fails or takes more than 500 ms, the app skips the model call. Local moderation and recorded match facts remain available. Postgres commits an accepted message and its ordered event in the same statement, then the gateway broadcasts it. A delayed simulator tick cannot hold up a chat request.
+
 - **Accounts.** Signup creates a fan. The server hashes passwords with bcrypt. The [auth middleware](server/auth.js) verifies a seven-day HS256 bearer token and looks up the user in SQLite. Only an administrator can access the dashboard data or change the simulator.
 - **Private results.** Public match sockets can send an `auth` message after opening. The hub checks the token and sends `prediction_result` only to sockets associated with that user. The token stays out of the URL.
 - **Posting.** A signed-in fan may submit five messages of up to 400 characters in a rolling ten seconds. SQLite records attempts before moderation. Throttling returns **429** with `Retry-After`. A block returns **422** and records a reason without storing the blocked body. An accepted message is saved before publication.

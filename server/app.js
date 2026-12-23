@@ -118,7 +118,9 @@ export async function createApp(config = settings(), auto = true) {
     '/api/matches/:id',
     async (req, res, next) => {
       if (req.params.id !== 'demo') fail(404, 'Match not found')
-      await repo.touch?.()
+      // Chat performs its own atomic publication. Never hold the composer
+      // behind simulation or an unrelated read of the live score.
+      if (req.path !== '/chat') await repo.touch?.()
       req.matchId = req.params.id
       next()
     },
@@ -206,6 +208,8 @@ export async function createApp(config = settings(), auto = true) {
       fail(422, 'Message blocked by moderation', { reason: verdict.reason })
     }
     if (preview) return res.json({ allowed: true })
+    if (repo.publishChat)
+      return res.status(201).json(await repo.publishChat(req.matchId, req.user, text))
     const message = await repo.sendChat(req.matchId, req.user, text)
     await bus.publish(req.matchId, { type: 'chat', ...message })
     res.status(201).json(message)

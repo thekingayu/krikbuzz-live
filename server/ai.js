@@ -107,7 +107,24 @@ export function createAI(config, provider, reserve = () => true) {
           : prompt === summaryPrompt
             ? 'summary'
             : 'ask'
-    if (Date.now() < cooldown || !(await reserve(kind))) {
+    // A delayed quota service must neither block fan requests nor permit an
+    // unbudgeted model call. Keep local moderation and factual answers usable.
+    let slot, deadline
+    try {
+      if (Date.now() >= cooldown) {
+        slot = await Promise.race([
+          reserve(kind),
+          new Promise((resolve) => {
+            deadline = setTimeout(() => resolve(false), 500)
+          }),
+        ])
+      }
+    } catch {
+      lastError = 'Quota unavailable'
+    } finally {
+      clearTimeout(deadline)
+    }
+    if (!slot) {
       calls.skipped++
       return null
     }

@@ -64,6 +64,17 @@ try {
   assert.equal(signup.user.id, result.user.id)
   const { token } = result
   assert.equal((await call(1, 'auth/me', null, token)).email, fields.email)
+  const delays = await Promise.all(
+    Array.from({ length: 10 }, (_, i) => servers[i % 2].repo.chatDelay(-signup.user.id)),
+  )
+  assert.equal(delays.filter((d) => d === 0).length, 5)
+  assert(delays.every((d) => d >= 0 && d <= 10))
+  const now = Date.now()
+  const slots = await Promise.all(
+    Array.from({ length: 12 }, (_, i) => servers[i % 2].repo.reserveModel('ask', now, 48, 0)),
+  )
+  assert(slots.filter(Boolean).length <= 6)
+  assert.equal(await servers[0].repo.reserveModel('ask', now, 48, 0), false)
   const admin = await call(0, 'auth/login', {
     email: 'admin@krikbuzz.live',
     password: env.ADMIN_PASSWORD,
@@ -99,7 +110,8 @@ try {
   for (const i of [0, 1]) assert.equal((await call(i, 'metrics')).pushListener, true)
   for (const [i, ws] of sockets.entries())
     assert.equal(ws.extensions.includes('permessage-deflate'), i % 4 < 2)
-  await call(1, path + '/chat', { text: 'What a hit!' }, token, 201)
+  const msg = await call(1, path + '/chat', { text: 'What a hit!' }, token, 201)
+  assert.equal((await call(0, path + '/chat')).at(-1).id, msg.id)
   await control('start')
   await wait(() =>
     groups.every(
@@ -112,6 +124,7 @@ try {
       g.balls.slice(0, 10),
       Array.from({ length: 10 }, (_, i) => head.seq + 1 + i),
     )
+  for (const g of groups) assert.equal(g.events.filter((e) => e === 'chat').length, 1)
   assert(worst < 1000)
   assert.equal((await call(1, path + '/predictions', null, token))[0].scored, 1)
   assert((await call(0, path + '/ask', { question: 'Who is the top scorer?' })).answer)

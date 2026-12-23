@@ -145,12 +145,12 @@ Run these from the repository root. The latency results below are from local run
 
 | Command | What it checks | Recorded result |
 | --- | --- | --- |
-| `npm test` | Rules, API contract, permissions, archive, UI calculations and Vercel routes | **59 passed** in 12 files |
+| `npm test` | Rules, API contract, permissions, archive, UI calculations and Vercel routes | **60 passed** in 12 files |
 | `npm run build` | Production build | Root and 10 page URLs |
 | `npm run loadtest` | Running server, 50 clients × 8 balls | **400/400**, maximum upper bounds of 8 ms (default) and 10 ms (compact) |
 | `npm run reconnect` | Running server, interrupted connection | Ordered replay through live delivery |
 | `npm run test:traffic` | Accelerated match, innings and game rollover | **12,100** deliveries, maximum 22 ms |
-| `npm run test:postgres` | Two servers on a local test database, cross-instance login, restart and chat | **500/500** deliveries, maximum 19 ms |
+| `npm run test:postgres` | Two servers on a local test database, cross-instance login, quota limits, restart and chat | **500/500** deliveries, maximum 45 ms |
 | `npm run test:redis` | Test Redis, two processes and leader loss | **500/500**, maximum 8 ms before failover |
 | `npm run test:gemini` | Commentary, answer, allowed chat and blocked chat | **4/4** in one run. Other attempts saw 503s and timeouts. |
 

@@ -28,6 +28,47 @@ CREATE TABLE IF NOT EXISTS kb_budget (kind text, ts double precision);
 CREATE INDEX IF NOT EXISTS kb_budget_time ON kb_budget(kind,ts);
 CREATE TABLE IF NOT EXISTS kb_push (endpoint text PRIMARY KEY, payload jsonb);
 `
+// A serverless worker can be suspended between any two awaits. Finish each
+// reservation inside one database statement so it cannot leave a lock behind.
+// Volatile functions see committed reservations after acquiring their lock.
+const reservations = `
+CREATE OR REPLACE FUNCTION public.kb_chat_delay_v1(uid integer)
+RETURNS integer LANGUAGE plpgsql VOLATILE AS $$
+DECLARE
+  current_ms double precision;
+  oldest double precision;
+  attempts integer;
+  channel text := 'chat:' || uid;
+BEGIN
+  PERFORM pg_advisory_xact_lock(70003,uid);
+  current_ms := floor(extract(epoch FROM clock_timestamp())*1000);
+  SELECT count(*),min(ts) INTO attempts,oldest FROM public.kb_budget
+    WHERE kind=channel AND ts>current_ms-10000;
+  IF attempts>=5 THEN
+    RETURN greatest(1,ceil((oldest+10000-current_ms)/1000)::int);
+  END IF;
+  INSERT INTO public.kb_budget VALUES(channel,current_ms);
+  RETURN 0;
+END $$;
+CREATE OR REPLACE FUNCTION public.kb_reserve_v1(feature text, at_ms double precision, cap integer, spacing integer)
+RETURNS boolean LANGUAGE plpgsql VOLATILE SET lock_timeout='350ms' AS $$
+DECLARE
+  used integer;
+  recent integer;
+  previous double precision;
+BEGIN
+  PERFORM pg_advisory_xact_lock(70002);
+  SELECT count(*),count(*) FILTER(WHERE ts>at_ms-60000),max(ts) FILTER(WHERE kind=feature)
+    INTO used,recent,previous FROM public.kb_budget
+    WHERE kind NOT LIKE 'chat:%' AND ts>at_ms-86400000;
+  IF used>=cap OR recent>=6 OR
+    (feature IN ('commentary','summary') AND used>=ceil(cap/2.0)) OR
+    (feature='commentary' AND previous IS NOT NULL AND at_ms-previous<spacing)
+    THEN RETURN false;
+  END IF;
+  INSERT INTO public.kb_budget VALUES(feature,at_ms);
+  RETURN true;
+END $$;`
 const fresh = (speed, game = 1, seq = 0) => ({
   id: 'demo',
   innings: 1,
@@ -75,7 +116,9 @@ export async function postgres(config) {
   async function transaction(fn) {
     const client = await pool.connect()
     try {
-      await client.query('BEGIN')
+      await client.query(
+        "BEGIN; SET LOCAL idle_in_transaction_session_timeout='5s'; SET LOCAL statement_timeout='4s'",
+      )
       const result = await fn(sql(client))
       await client.query('COMMIT')
       return result
@@ -112,16 +155,20 @@ export async function postgres(config) {
   }
   const account = (email) => one('SELECT * FROM kb_users WHERE email=$1', email)
   // Serialize cold starts. Skip DDL and bcrypt on ordinary warm-up paths.
-  const version = await one("SELECT to_regclass('public.kb_settings') present")
-  if (!version.present)
+  const version = await one(`SELECT to_regclass('public.kb_settings') present,
+    to_regprocedure('public.kb_reserve_v1(text,double precision,integer,integer)') slots`)
+  if (!version.present || !version.slots)
     await transaction(async (q) => {
       await q('SELECT pg_advisory_xact_lock(70001)')
-      await q(ddl)
-      await q(
-        'INSERT INTO kb_state VALUES ($1,0,$2) ON CONFLICT DO NOTHING',
-        'demo',
-        fresh(config.interval),
-      )
+      if (!version.present) {
+        await q(ddl)
+        await q(
+          'INSERT INTO kb_state VALUES ($1,0,$2) ON CONFLICT DO NOTHING',
+          'demo',
+          fresh(config.interval),
+        )
+      }
+      if (!version.slots) await q(reservations)
     })
   const admin = await account(config.adminEmail)
   if (!admin) {
@@ -196,40 +243,10 @@ export async function postgres(config) {
       return pick
     })
   }
-  const quota = (kind, now, cap, spacing) =>
-    transaction(async (q) => {
-      await q('SELECT pg_advisory_xact_lock(70002)')
-      await q('DELETE FROM kb_budget WHERE ts<=$1', now - 86400000)
-      const [{ n, recent, last }] = await q(
-        'SELECT count(*)::int n,count(*) FILTER(WHERE ts>$1)::int recent,max(ts) FILTER(WHERE kind=$2) last FROM kb_budget WHERE kind NOT LIKE $3',
-        now - 60000,
-        kind,
-        'chat:%',
-      )
-      if (
-        n >= cap ||
-        recent >= 6 ||
-        (['commentary', 'summary'].includes(kind) && n >= Math.ceil(cap / 2)) ||
-        (kind === 'commentary' && last != null && now - last < spacing)
-      )
-        return false
-      await q('INSERT INTO kb_budget VALUES($1,$2)', kind, now)
-      return true
-    })
-  const chatDelay = (uid) =>
-    transaction(async (q) => {
-      const now = Date.now(),
-        kind = 'chat:' + uid
-      await q('SELECT pg_advisory_xact_lock(70003,$1::int)', uid)
-      await q('DELETE FROM kb_budget WHERE kind=$1 AND ts<=$2', kind, now - 10000)
-      const [{ n, oldest }] = await q(
-        'SELECT count(*)::int n,min(ts) oldest FROM kb_budget WHERE kind=$1',
-        kind,
-      )
-      if (n >= 5) return Math.max(1, Math.ceil((oldest + 10000 - now) / 1000))
-      await q('INSERT INTO kb_budget VALUES($1,$2)', kind, now)
-      return 0
-    })
+  const quota = async (kind, now, cap, spacing) =>
+    (await one('SELECT public.kb_reserve_v1($1,$2,$3,$4) ok', kind, now, cap, spacing)).ok
+  const chatDelay = async (uid) =>
+    (await one('SELECT public.kb_chat_delay_v1($1) delay', uid)).delay
   const repo = {
     setting,
     register,
@@ -289,14 +306,26 @@ export async function postgres(config) {
       ),
     chat: async (id, n) =>
       (await all('SELECT * FROM kb_chat ORDER BY id DESC LIMIT $1', n)).reverse(),
-    sendChat: (id, u, text) =>
-      one(
-        'INSERT INTO kb_chat("userId",name,text,ts) VALUES($1,$2,$3,$4) RETURNING *',
+    async publishChat(id, u, text) {
+      // Store the message and its ordered publication together. A retry of
+      // journal delivery cannot insert another copy of the message.
+      const row = await one(
+        `WITH locked AS MATERIALIZED (SELECT pg_advisory_xact_lock(70004)),
+         msg AS (
+           INSERT INTO kb_chat("userId",name,text,ts) SELECT $1,$2,$3,$4 FROM locked RETURNING *
+         ), published AS (
+           INSERT INTO kb_events(events)
+           SELECT jsonb_build_array(to_jsonb(msg)||'{"type":"chat"}'::jsonb) FROM msg RETURNING id
+         )
+         SELECT published.id, to_jsonb(msg) AS message FROM msg,published`,
         u.id,
         u.name,
         text,
         Date.now(),
-      ),
+      )
+      wake({ id: row.id, events: [{ type: 'chat', ...row.message }] })
+      return row.message
+    },
     moderate: (uid, reason) =>
       all('INSERT INTO kb_moderation VALUES($1,$2,$3)', uid, reason, Date.now()),
     moderation: () =>
@@ -605,7 +634,11 @@ export async function postgres(config) {
     all(`DELETE FROM kb_events WHERE ts<now()-interval '2 minutes'`)
       .then(() => all('DELETE FROM kb_challenges WHERE expires<now()'))
       .then(() =>
-        all("DELETE FROM kb_budget WHERE kind LIKE 'chat:%' AND ts<$1", Date.now() - 10000),
+        all(
+          "DELETE FROM kb_budget WHERE (kind LIKE 'chat:%' AND ts<$1) OR ts<$2",
+          Date.now() - 10000,
+          Date.now() - 86400000,
+        ),
       )
       .catch(warn)
   function simulator(ai, push, hasViewers) {
