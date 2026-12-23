@@ -1,4 +1,4 @@
-const version = 'krikbuzz-v4'
+const version = 'krikbuzz-v5'
 self.addEventListener('install', (e) =>
   e.waitUntil(
     (async () => {
@@ -14,6 +14,7 @@ self.addEventListener('install', (e) =>
         '/ball.svg',
         '/icon-192.png',
         '/icon-512.png',
+        '/install-qr.png',
         '/manifest.webmanifest',
       ])
       await cache.put('/', response)

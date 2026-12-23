@@ -113,7 +113,7 @@ export function Login({ finish, close }) {
   )
 }
 
-export function Preferences({ close, user, logout, notify, install }) {
+export function Preferences({ close, user, logout, notify, download }) {
   const [enabled, setEnabled] = useState(read('alerts', false)),
     [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
@@ -177,17 +177,9 @@ export function Preferences({ close, user, logout, notify, install }) {
             {message}
           </p>
         )}
-        {install && (
-          <button
-            onClick={() => {
-              install.prompt()
-              close()
-            }}
-          >
-            <Download size={19} />
-            Install app
-          </button>
-        )}
+        <button onClick={download}>
+          <Download size={19} /> Download app
+        </button>
         {user?.role === 'admin' && (
           <a href="/admin" onClick={close}>
             <Shield size={19} /> Admin dashboard

@@ -1,12 +1,27 @@
 # Krikbuzz Live
 
+[**Watch live →**](https://krikbuzz-live-delta.vercel.app/live) &nbsp; · &nbsp; [**Download app**](https://krikbuzz-live-delta.vercel.app/live?install=1) &nbsp; · &nbsp; [**Ask the match**](https://krikbuzz-live-delta.vercel.app/ask) &nbsp; · &nbsp; [**Live API health**](https://krikbuzz-live-delta.vercel.app/api/health)
+
 Follow a T20 chase ball by ball, call the next over and ask who turned the game. If your connection drops, open the saved scorecard and catch up on every delivery when you return.
 
-[**Open live match**](https://krikbuzz-live-delta.vercel.app/live) · [**Run locally**](#run-locally) · [**Four-minute demo**](EVALUATION.md#a-four-minute-demo) · [**Architecture**](architecture.md) · [**API & WebSocket reference**](docs/reference.md#http-and-websocket-contract) · [**Test results**](EVALUATION.md#measured-locally)
+[**Run locally**](#run-locally) · [**Four-minute demo**](EVALUATION.md#a-four-minute-demo) · [**Architecture**](architecture.md) · [**API & WebSocket reference**](docs/reference.md#http-and-websocket-contract) · [**Test results**](EVALUATION.md#measured-locally)
 
 ![Simulated match 17 after 13 overs of the chase. Mumbai scored 180 for 5. Delhi are 148 for 1 and need 33 from 42 balls.](docs/match-centre.png)
 
 **Mumbai Mavericks vs Delhi Dynamos** is a fictional, continuous simulation. Mumbai bat first. A new ball arrives every **2.5 seconds** by default, including at innings changes. The next game starts automatically. The illustrations here use [224 recorded deliveries from game 17](docs/match-17.csv).
+
+## Download the app
+
+<a href="https://krikbuzz-live-delta.vercel.app/live?install=1"><img align="right" src="client/public/install-qr.png" width="123" height="123" alt="Scan to install Krikbuzz Live"></a>
+
+Open [**krikbuzz-live-delta.vercel.app/live**](https://krikbuzz-live-delta.vercel.app/live) or scan the QR code. Choose **Download app** in the footer, preferences or mobile **More** menu. Krikbuzz is an installable web app. No app store account is required.
+
+- **Android** — Use **Install Krikbuzz Live** when offered, or open Chrome’s menu and select Install or Add to Home screen.
+- **iPhone and iPad** — In Safari, tap **Share → Add to Home Screen**, enable **Open as Web App** if shown, then tap **Add**.
+- **Windows, ChromeOS and Linux** — Use the install icon in Chrome or Edge.
+- **macOS** — Use **File → Add to Dock** in Safari or the browser install icon in Chrome.
+
+If installation is unavailable, bookmark the page. The last saved scorecard and common questions work offline after the first successful online visit. Live scores, public chat and new predictions need connectivity.
 
 ## Run locally
 
@@ -15,7 +30,7 @@ Use Node.js **24.x** and npm. One process serves the web app, REST API and WebSo
 ```sh
 git clone https://github.com/thekingayu/krikbuzz-live.git
 cd krikbuzz-live
-npm install
+npm ci
 npm start
 ```
 
@@ -34,14 +49,14 @@ Open [**Live**](http://localhost:3000/live) and check [API health](http://localh
 
 The desktop header and mobile **More** menu open the same pages. Each has its own URL. Switching pages keeps the live connection and audio running.
 
-| Open locally | What to try |
+| Open live | What to try |
 | --- | --- |
-| [Live](http://localhost:3000/live) · [Feed](http://localhost:3000/feed) | Check strike, partnerships and bowling figures. Filter to sixes and fours, switch to Hinglish or listen to over totals. |
-| [Analytics](http://localhost:3000/analytics) · [Players](http://localhost:3000/players) | Compare scoring phases, select an over on the runs chart and inspect a batter against each bowler. |
-| [Predict](http://localhost:3000/predict) · [Board](http://localhost:3000/board) | Choose **0–5**, **6–10** or **11+**. See fan votes, points and streaks. Exact picks earn 10 points, adjacent picks earn 3. |
-| [Chat](http://localhost:3000/chat) · [Ask](http://localhost:3000/ask) | Send a reaction or a moderated message. Ask “Who is the top scorer?” or “स्कोर क्या है?” and listen to the answer. |
-| [History](http://localhost:3000/history) | Compare completed matches, open a past scorecard and ask about that game. Use Replay to save a favourite delivery. |
-| [Admin](http://localhost:3000/admin) | Inspect socket latency, model usage and moderation reasons. Adjust the simulator with an admin account. |
+| [Live](https://krikbuzz-live-delta.vercel.app/live) · [Feed](https://krikbuzz-live-delta.vercel.app/feed) | Check strike, partnerships and bowling figures. Filter to sixes and fours, switch to Hinglish or listen to over totals. |
+| [Analytics](https://krikbuzz-live-delta.vercel.app/analytics) · [Players](https://krikbuzz-live-delta.vercel.app/players) | Compare scoring phases, select an over on the runs chart and inspect a batter against each bowler. |
+| [Predict](https://krikbuzz-live-delta.vercel.app/predict) · [Board](https://krikbuzz-live-delta.vercel.app/board) | Choose **0–5**, **6–10** or **11+**. See fan votes, points and streaks. Exact picks earn 10 points, adjacent picks earn 3. |
+| [Chat](https://krikbuzz-live-delta.vercel.app/chat) · [Ask](https://krikbuzz-live-delta.vercel.app/ask) | Send a reaction or a moderated message. Ask “Who is the top scorer?” or “स्कोर क्या है?” and listen to the answer. |
+| [History](https://krikbuzz-live-delta.vercel.app/history) | Compare completed matches, open a past scorecard and ask about that game. Use Replay to save a favourite delivery. |
+| [Local admin](http://localhost:3000/admin) | Inspect socket latency, model usage and moderation reasons. Adjust the simulator with an admin account. |
 
 **On your phone** you can install the app, save a scorecard as a PNG and opt into wicket alerts. After an online visit, the saved scorecard and common questions work offline. Voice, installation and background alerts depend on the browser, permissions and a secure context. See the [device checklist](EVALUATION.md#before-a-public-evaluation).
 
@@ -57,18 +72,21 @@ When game 19 was live, asking **“Who is the highest scorer from previous to pr
 
 ## Architecture
 
-```text
- React + Vite + Tailwind                Offline scorecard
-       | HTTP           ^ WebSocket         in browser
-       v                |
- Express API         Match hub <----- Local events or Redis
-       |                                     ^
-       v                                     |
- Repository <----- T20 simulator ------ after commit
-       |                 |
-       v                 +----> Gemini jobs and wicket alerts
- SQLite WAL
+```mermaid
+flowchart LR
+  App["React web app / PWA"] <-->|HTTPS| API["Express API"]
+  App <-->|WebSocket| Hub["Match hub"]
+  Sim["T20 simulator"] -->|Commit ball + score + events| DB[("Neon Postgres")]
+  API <--> DB
+  DB -->|Ordered journal| Hub
+  Sim -->|After commit| Hub
+  API <-->|Questions and moderation| AI["Gemini"]
+  Sim -->|Background commentary| AI
+  AI -->|Validated lines| DB
+  App --- Cache["Offline scorecard"]
 ```
+
+Production uses shared Postgres and Vercel. The local server defaults to SQLite WAL. Redis can wake subscribers earlier. Every browser checks the running score against the server’s totals. Full scorecards arrive at over boundaries and after replay. The heart next to **Made with love by Ayush** respects reduced-motion preferences.
 
 The server stores each delivery, commentary line and any points due in a single transaction. The live score goes out as soon as that transaction commits. Optional model updates follow separately.
 
@@ -80,6 +98,7 @@ For overrides, copy [`.env.example`](.env.example) to a private `.env` beside `p
 
 | Variables | Defaults and use |
 | --- | --- |
+| `DATABASE_URL` | Pooled Postgres connection for hosted production. Keep this server-side. |
 | `PORT` · `DB_PATH` · `BALL_INTERVAL_MS` | Port 3000, SQLite at `./data/krikbuzz.db`, one ball every 2500 ms |
 | `ADMIN_EMAIL` · `ADMIN_PASSWORD` · `JWT_SECRET` | Local demo account and an automatically generated signing secret |
 | `GEMINI_API_KEY` · `GEMINI_MODEL` | Optional server-side Gemini calls. The configured model defaults to `gemini-3.5-flash-lite`. |
@@ -94,6 +113,21 @@ Every ball gets an immediate local line. To conserve quota, Gemini enriches **a 
 
 [All environment variables](docs/reference.md#configuration) · [Gemini setup and limits](docs/reference.md#free-tier-gemini-setup) · [Original artwork](ARTWORK.md)
 
+## Live delivery checks
+
+[Production test runs](https://github.com/thekingayu/krikbuzz-live/actions/workflows/live-check.yml) · [Load test source](scripts/loadtest.js) · [Reconnect protocol](architecture.md#reconnect-and-replay)
+
+The benchmark opens **50 WebSockets** and waits for every replay acknowledgement. It checks the same eight consecutive balls on each connection. A sequence gap, duplicate, disconnection or any delivery with a latency upper bound of **1,000 ms or more** fails the run. The clock calibration uses five round trips. Results include the median, 95th percentile and slowest receipt. Internet conditions affect the measurements.
+
+```sh
+export BASE_URL=https://krikbuzz-live-delta.vercel.app
+npm run loadtest
+COMPACT=1 npm run loadtest
+npm run reconnect
+```
+
+On PowerShell, set `$env:BASE_URL='https://krikbuzz-live-delta.vercel.app'` and use `$env:COMPACT='1'` for the compact run. The [read-only workflow](.github/workflows/live-check.yml) checks the deployed commit, runs the default contract three times, tests the compact stream and checks replay. It runs manually or on a main-branch commit marked `[verify-live]` in this public repository.
+
 ## Test and deploy
 
 **[Hosted match](https://krikbuzz-live-delta.vercel.app)** · The [Vercel function](api/runtime.js) handles the API and WebSocket upgrades. Neon Postgres persists fan accounts, the match sequence, chat, prediction settlements and signing keys across instances. The demo administrator password applies only to a local installation. [Deployment details](docs/reference.md#vercel-production)
@@ -102,12 +136,12 @@ Run these from the repository root. The latency results below are from local run
 
 | Command | What it checks | Recorded result |
 | --- | --- | --- |
-| `npm test` | Rules, API contract, permissions, archive, UI calculations and Vercel routes | **52 passed** in 10 files |
+| `npm test` | Rules, API contract, permissions, archive, UI calculations and Vercel routes | **55 passed** in 11 files |
 | `npm run build` | Production build | Root and 10 page URLs |
-| `npm run loadtest` | Running server, 50 clients × 8 balls | **400/400**, maximum upper bound 16 ms |
+| `npm run loadtest` | Running server, 50 clients × 8 balls | **400/400**, maximum upper bounds of 12 ms (default) and 10 ms (compact) |
 | `npm run reconnect` | Running server, interrupted connection | Ordered replay through live delivery |
 | `npm run test:traffic` | Accelerated match, innings and game rollover | **11,600** deliveries, maximum 49 ms |
-| `npm run test:postgres` | Two servers on a local test database, cross-instance login, restart and chat | **500/500** deliveries, maximum 100 ms |
+| `npm run test:postgres` | Two servers on a local test database, cross-instance login, restart and chat | **500/500** deliveries, maximum 47 ms |
 | `npm run test:redis` | Test Redis, two processes and leader loss | **500/500**, maximum 8 ms before failover |
 | `npm run test:gemini` | Commentary, answer, allowed chat and blocked chat | **4/4** in one run. Other attempts saw 503s and timeouts. |
 

@@ -76,21 +76,49 @@ export function createHub(server, repo, authenticate, origins) {
       return socket.destroy()
     if (u.pathname !== '/ws' || id !== 'demo' || !Number.isSafeInteger(since) || since < 0)
       return socket.destroy()
-    wss.handleUpgrade(req, socket, head, (ws) => connect(ws, id, since).catch(() => ws.terminate()))
+    const compact = u.searchParams.get('compact') === '1'
+    wss.handleUpgrade(req, socket, head, (ws) =>
+      connect(ws, id, since, compact).catch(() => ws.terminate()),
+    )
   })
-  async function connect(ws, id, since) {
+  let slot = 0
+  async function connect(ws, id, since, compact) {
     ws.alive = true
+    ws.compact = compact
     const group = channels.get(id) || new Set()
     channels.set(id, group)
-    const send = (raw, type) => {
+    const phase = (slot++ % 10) * 5
+    let pending, flushTimer
+    const write = (raw, type) => {
       if (ws.readyState !== WebSocket.OPEN) return false
       if (ws.bufferedAmount > 2 ** 20) {
         counters.dropped++
         ws.terminate()
         return false
       }
-      ws.send(raw, { compress: type === 'scoreboard' })
+      ws.send(raw, { binary: false, compress: type === 'scoreboard' })
       return true
+    }
+    function flush() {
+      clearTimeout(flushTimer)
+      const batch = pending
+      pending = null
+      for (const [raw, type] of batch) write(raw, type)
+    }
+    const send = (raw, type) => {
+      // Prioritize the small delivery on every connection. Spread secondary
+      // frames across a short window instead of sending 50 large cards at once.
+      if (pending && type === 'ball') flush()
+      if (pending) {
+        pending.push([raw, type])
+        return true
+      }
+      const sent = write(raw, type)
+      if (sent && type === 'ball' && ws.ready && group.size >= 4) {
+        pending = []
+        flushTimer = setTimeout(flush, 20 + phase)
+      }
+      return sent
     }
     const gate = replayGate(since, send)
     ws.gate = gate
@@ -99,7 +127,10 @@ export function createHub(server, repo, authenticate, origins) {
       ws.alive = true
     })
     ws.on('error', () => ws.terminate())
-    ws.on('close', () => group.delete(ws))
+    ws.on('close', () => {
+      clearTimeout(flushTimer)
+      group.delete(ws)
+    })
     ws.on('message', async (data) => {
       try {
         const body = JSON.parse(data.toString())
@@ -138,6 +169,7 @@ export function createHub(server, repo, authenticate, origins) {
         }
         const snapshot = cursor === since ? initial : await repo.snapshot(id)
         const seq = gate.flush(through)
+        ws.ready = true
         send(
           JSON.stringify({ type: 'scoreboard', caughtUp: seq - since, match: snapshot }),
           'scoreboard',
@@ -151,10 +183,18 @@ export function createHub(server, repo, authenticate, origins) {
   function receive(id, raw, event, batch) {
     const group = channels.get(id)
     let sent = 0
+    const wire = Buffer.from(raw)
+    const skipCompact =
+      (event.type === 'commentary' && !event.generated) ||
+      (event.type === 'scoreboard' &&
+        event.delivery &&
+        !event.match.scoreboard.finished &&
+        event.match.scoreboard.legalBalls % 6 !== 0)
     for (const ws of group || []) {
+      if (ws.compact && ws.ready && skipCompact) continue
       if (event.type === 'prediction_result' && ws.uid !== event.user_id) continue
       try {
-        if (ws.gate.live(raw, event, batch)) sent++
+        if (ws.gate.live(wire, event, batch)) sent++
       } catch {
         ws.terminate()
       }

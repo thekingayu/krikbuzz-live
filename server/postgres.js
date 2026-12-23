@@ -374,7 +374,7 @@ export async function postgres(config) {
         else m.innings = 2
       }
       const rows = await gameRows(m.game, q)
-      const before = scoreboard(rows, m.innings)
+      const before = m.scoreboard.innings === m.innings ? m.scoreboard : scoreboard(rows, m.innings)
       const ball = delivery(m, before),
         line = template(ball)
       const events = []
@@ -391,9 +391,9 @@ export async function postgres(config) {
       const summary = score.finished ? highlights(score) : null
       if (summary) m.summaries.push({ innings: m.innings, highlights: summary })
       events.push(
-        { type: 'ball', ...ball },
+        { type: 'ball', ...ball, score: [score.runs, score.wickets, score.legalBalls] },
         { type: 'commentary', seq: ball.seq, text: line },
-        { type: 'scoreboard', match: m },
+        { type: 'scoreboard', match: m, delivery: true },
       )
       if (ball.wicket)
         events.push({
@@ -402,11 +402,6 @@ export async function postgres(config) {
           dismissed: ball.dismissed,
           bowler: ball.bowler,
         })
-      await q('INSERT INTO kb_balls VALUES ($1,$2,$3)', m.seq, m.game, {
-        ...ball,
-        commentary: line,
-        generated: 0,
-      })
       if (score.finished || (ball.legal && ball.ball_in_over === 6)) {
         const runs = score.byOver[ball.over].runs
         const settled = await q(
@@ -432,9 +427,24 @@ export async function postgres(config) {
           highlights: summary,
         })
       }
-      await write(q, m, ball.ts + m.speed)
-      await append(q, events)
-      return { ball, summary }
+      // Keep the transition atomic while saving three trips to the pooler.
+      // Allocate the journal ID under the same lock as non-ball publications.
+      const due = ball.ts + m.speed
+      const [{ id }] = await q(
+        `WITH stored AS (
+           INSERT INTO kb_balls VALUES ($1,$2,$3)
+         ), updated AS (
+           UPDATE kb_state SET snapshot=$4,due=$5 WHERE id='demo'
+         ), locked AS MATERIALIZED (SELECT pg_advisory_xact_lock(70004))
+         INSERT INTO kb_events(events) SELECT $6::jsonb FROM locked RETURNING id`,
+        m.seq,
+        m.game,
+        { ...ball, commentary: line, generated: 0 },
+        m,
+        due,
+        JSON.stringify(events),
+      )
+      return { ball, summary, due, batch: { id, events } }
     })
   }
   let cursor = 0,
@@ -453,9 +463,18 @@ export async function postgres(config) {
   const warn = (e) => log('shared.error', { code: e.code || e.name })
   // Redis carries a wake-up signal only. A slow/unavailable subscriber always
   // catches up through the Postgres journal. Never publish tokens or fan data.
-  function wake() {
+  function deliver(batch) {
+    if (stopped || batch.id <= cursor) return
+    inFlight = null
+    for (const e of batch.events) receive('demo', JSON.stringify(e), e, batch.id)
+    cursor = batch.id
+  }
+  function wake(batch) {
     if (pub?.status === 'ready') pub.publish(topic, '1').catch(() => {})
-    if (viewers()) drain().catch(warn)
+    // Only publish immediately after commit and only for a contiguous ID.
+    // Racing journal reads skip duplicates, gaps are filled in database order.
+    if (batch && batch.id === cursor + 1) deliver(batch)
+    else if (viewers()) drain(true).catch(warn)
   }
   const bus = {
     async open(fn) {
@@ -476,7 +495,7 @@ export async function postgres(config) {
         pub.on('error', () => {})
         sub.on('error', () => {})
         sub.on('message', () => {
-          if (viewers()) drain().catch(warn)
+          if (viewers()) drain(true).catch(warn)
         })
         sub.subscribe(topic).catch(() => {})
       }
@@ -498,20 +517,24 @@ export async function postgres(config) {
       await checking?.catch(() => {})
     },
   }
-  let reading
-  function drain() {
-    if (reading) return reading
+  let reading,
+    dirty = false
+  function drain(urgent = false) {
+    if (reading) {
+      if (urgent) dirty = true
+      return reading
+    }
     reading = (async () => {
-      const batches = await all(
-        'SELECT id,events FROM kb_events WHERE id>$1 ORDER BY id LIMIT 128',
-        cursor,
-      )
-      if (stopped) return
-      for (const batch of batches) {
-        inFlight = null
-        for (const e of batch.events) receive('demo', JSON.stringify(e), e, batch.id)
-        cursor = batch.id
-      }
+      do {
+        dirty = false
+        const batches = await all(
+          'SELECT id,events FROM kb_events WHERE id>$1 ORDER BY id LIMIT 128',
+          cursor,
+        )
+        if (stopped) return
+        for (const batch of batches) deliver(batch)
+        if (batches.length === 128) dirty = true
+      } while (dirty)
     })().finally(() => {
       reading = null
     })
@@ -543,10 +566,16 @@ export async function postgres(config) {
         serving = !!result
         if (!result) {
           nextCheck = Date.now() + 150
+          // A different worker owns this delivery. Recheck just after its
+          // commit instead of waiting for the next periodic poll.
+          setTimeout(() => {
+            if (!stopped && viewers()) drain(true).catch(warn)
+          }, 25).unref()
           return
         }
         const { ball, summary } = result
-        wake()
+        nextCheck = result.due
+        wake(result.batch)
         if (ball.seq % 24 === 1) cleanup()
         if (ball.wicket) push(ball)
         ai.enqueue(async () => {

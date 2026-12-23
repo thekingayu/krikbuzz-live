@@ -1,10 +1,24 @@
+import { scoreboard } from '../shared/scoreboard.js'
+import { template } from '../shared/cricket.js'
+
 // A responsive socket is one that advances the score. Heartbeats, reactions
 // and AI text are useful, but none of them prove a new score was delivered.
-export function startStream({ initial, lastBallAt, open, fetchScore, emit, status, online, token }) {
+export function startStream({
+  initial,
+  initialBalls = [],
+  lastBallAt,
+  open,
+  fetchScore,
+  emit,
+  status,
+  online,
+  token,
+}) {
   // Keep an old score visible offline, but on a cold visit load the active game
   // in one response instead of replaying thousands of balls from prior games.
   const oldCache = lastBallAt != null && Date.now() - lastBallAt > 60000
   let head = oldCache ? null : initial
+  let history = head ? initialBalls.slice() : []
   let seq = head?.seq ?? 0
   let ws, reconnect, watch, poll, request
   let stopped = false,
@@ -72,6 +86,7 @@ export function startStream({ initial, lastBallAt, open, fetchScore, emit, statu
           throw Error('Incomplete catch-up')
         head = snapshot
         seq = snapshot.seq
+        history = history.filter((b) => b.game === head.game && b.seq <= start).concat(balls)
         emit({ type: 'snapshot', match: head, balls, after: start })
         if (backingUp) status('polling')
         if (!ws && !reconnect) connect()
@@ -117,7 +132,34 @@ export function startStream({ initial, lastBallAt, open, fetchScore, emit, statu
         if (m.seq !== seq + 1) return stale()
         seq = m.seq
         if (syncing) missed++
+        if (history.at(-1)?.game !== m.game) history = []
+        if (!m.commentary && m.batter) m.commentary = template(m)
+        history.push(m)
         emit(m)
+        // A compact socket can paint the entire card in this same message.
+        // Both sides use the identical cricket rules. Any divergence triggers
+        // an authoritative refresh rather than displaying an estimated score.
+        if (m.score && !syncing) {
+          const [runs, wickets, legal] = m.score
+          const score = scoreboard(history, m.innings)
+          if (score.runs !== runs || score.wickets !== wickets || score.legalBalls !== legal)
+            return stale()
+          const nextGame = head.game !== m.game
+          head = {
+            ...head,
+            game: m.game,
+            innings: m.innings,
+            seq,
+            scoreboard: score,
+            startSeq: nextGame ? seq : head.startSeq,
+            summaries: nextGame ? [] : head.summaries,
+            status: 'live',
+            resume_at: score.finished ? m.ts + head.speed : 0,
+          }
+          socketSeq = seq
+          emit({ type: 'scoreboard', match: head })
+          healthy()
+        }
       } else if (m.type === 'scoreboard') {
         if (m.match.seq > seq) return stale()
         if (m.match.seq === seq) {
@@ -138,6 +180,7 @@ export function startStream({ initial, lastBallAt, open, fetchScore, emit, statu
     ws.onclose = (e) => {
       if (e.code === 4001) {
         head = null
+        history = []
         seq = 0
         request?.abort()
         request = null

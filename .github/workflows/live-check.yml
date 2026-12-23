@@ -1,0 +1,44 @@
+name: Live delivery check
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  live:
+    if: github.event.repository.private == false && github.repository == 'thekingayu/krikbuzz-live' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[verify-live]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    env:
+      BASE_URL: https://krikbuzz-live-delta.vercel.app
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24
+      - run: npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+      - name: Wait for this commit on the production domain
+        run: |
+          for attempt in {1..30}; do
+            if curl -fsS --max-time 5 "$BASE_URL/release.json?sha=$GITHUB_SHA" | grep -Fq "$GITHUB_SHA"; then exit 0; fi
+            sleep 5
+          done
+          exit 1
+      - name: Three consecutive runs and a compact browser stream
+        run: |
+          failures=0
+          report() {
+            cat result.txt | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "::notice title=Delivery sample::$(cat result.txt)"
+          }
+          for round in 1 2 3; do
+            node scripts/loadtest.js > result.txt || failures=1
+            report
+          done
+          COMPACT=1 node scripts/loadtest.js > result.txt || failures=1
+          report
+          node scripts/reconnect.js
+          exit "$failures"

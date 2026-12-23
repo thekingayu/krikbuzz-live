@@ -54,7 +54,177 @@ main.wrap {
 }
 .footer-brand button {
   font-size: 13px;
-  margin-top: 10px;
+  margin-top: 16px;
+}
+.footer-download {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 15px;
+  min-height: 42px;
+  border-radius: 10px;
+  background: #bbfa5c;
+  color: #112109;
+  font-weight: 700;
+}
+.footer-download:hover {
+  background: #d0ff8b;
+}
+.beating-heart {
+  margin-inline: 2px;
+  transform-origin: center;
+  animation: heart-pulse 1.5s ease-in-out infinite;
+}
+@keyframes heart-pulse {
+  0%,
+  33%,
+  100% {
+    transform: scale(1);
+  }
+  9% {
+    transform: scale(1.24);
+  }
+  17% {
+    transform: scale(1.02);
+  }
+  24% {
+    transform: scale(1.16);
+  }
+}
+.menu-download {
+  width: calc(100% - 32px);
+  margin: 0 16px 18px;
+}
+.get-app {
+  color: var(--accent);
+}
+@media (max-width: 439px), (min-width: 960px) and (max-width: 1070px) {
+  .top .get-app {
+    display: none;
+  }
+}
+.install-panel {
+  display: grid;
+  gap: 16px;
+  padding: 20px;
+  font-size: 14px;
+}
+.install-panel > div:empty {
+  display: none;
+}
+.install-intro,
+.install-share,
+.app-ready {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.install-intro {
+  border-radius: 13px;
+  background:
+    linear-gradient(90deg, #07162be6, #0c1f389c),
+    url(/stadium.webp) center 58% / cover;
+  padding: 16px;
+  color: white;
+}
+.install-intro img,
+.install-share img {
+  border-radius: 11px;
+}
+.install-intro h3 {
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: -0.5px;
+}
+.install-intro p,
+.install-panel .muted {
+  font-size: 13px;
+  line-height: 1.45;
+}
+.install-intro p {
+  color: #d5e6fa;
+}
+.device-picker {
+  display: grid;
+  grid-template-columns: 1fr 1.25fr 1fr;
+  gap: 5px;
+  padding: 4px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 13px;
+}
+.device-picker button {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 600;
+  min-height: 62px;
+  border-radius: 9px;
+  color: var(--secondary);
+}
+.device-picker button[aria-pressed='true'],
+.app-ready {
+  background: var(--tint);
+  color: var(--accent);
+}
+.install-panel ol {
+  counter-reset: guide;
+  display: grid;
+  gap: 13px;
+}
+.install-panel li {
+  padding-left: 34px;
+  position: relative;
+  line-height: 1.55;
+  color: var(--secondary);
+}
+.install-panel li b {
+  color: var(--ink);
+}
+.install-panel li::before {
+  counter-increment: guide;
+  content: counter(guide);
+  position: absolute;
+  left: 0;
+  width: 23px;
+  height: 23px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--alt);
+  color: var(--accent);
+  font-weight: 700;
+  font-size: 12px;
+}
+.app-ready {
+  padding: 12px;
+  border-radius: 10px;
+}
+.install-share {
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+.install-share p {
+  margin-top: 4px;
+}
+@media (max-width: 450px) {
+  .install-panel {
+    padding: 14px;
+    gap: 12px;
+  }
+  .install-share img {
+    width: 82px;
+  }
+  .install-intro {
+    padding: 12px;
+  }
+  .install-intro p,
+  .device-picker button {
+    font-size: 11px;
+  }
 }
 .footer-links h2 {
   color: var(--ink);

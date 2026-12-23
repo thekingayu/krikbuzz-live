@@ -132,13 +132,14 @@ export function useLive(onEvent) {
           rows.length === saved.seq - saved.startSeq + 1))
     const client = startStream({
       initial: valid ? saved : null,
+      initialBalls: rows,
       lastBallAt: rows?.at(-1)?.ts,
       online: () => navigator.onLine,
       open: (since) =>
         new WebSocket(
           (location.protocol === 'https:' ? 'wss://' : 'ws://') +
             location.host +
-            '/ws?matchId=demo&since=' +
+            '/ws?matchId=demo&compact=1&since=' +
             since,
         ),
       fetchScore: (since, signal) =>

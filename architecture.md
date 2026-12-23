@@ -21,7 +21,7 @@ flowchart TB
     Journal --> B
 ```
 
-A transaction claims the due match row with `FOR UPDATE SKIP LOCKED`. Only the winner advances the sequence, settles due predictions and records the new state and events. Each gateway checks the short-lived event log every 150 ms while it has viewers. Optional Redis notifications can wake that check sooner. Gateways share one read across simultaneous socket opens. The two-minute journal is separate from the persistent ball history used for replay.
+A transaction claims the due match row with `FOR UPDATE SKIP LOCKED`. Only the winner advances the sequence, settles due predictions and records the new state and events. One SQL statement stores the ball, snapshot and journal entry. Once the transaction commits, the writer can dispatch that entry directly if its ID follows the last consumed entry. Any gap falls back to an ordered journal read. An in-flight read processes a second wake-up without waiting for another timer. Each gateway checks the short-lived event log every 150 ms while it has viewers. Optional Redis notifications can wake that check sooner. Gateways share one read across simultaneous socket opens. The two-minute journal is separate from the persistent ball history used for replay.
 
 Fan passwords are salted with bcrypt in a worker thread. The browser requests a public key and a one-time challenge, then encrypts the password with Web Crypto RSA-OAEP before sending it over HTTPS. The server binds the encrypted value to the email, challenge and action. A challenge expires in 90 seconds and can be consumed only once. The original JSON API remains available for contract clients. Never log request bodies or reuse the demo credentials.
 
@@ -64,7 +64,7 @@ For local development a single Node process is enough to run the demo. [Express]
 | Boundary | Responsible code | Contract |
 | --- | --- | --- |
 | Browser | [Live state](client/live.js), [analytics](client/DataPages.jsx), [match tools](client/MatchTools.jsx) | Apply ordered deliveries, merge commentary by sequence and display derived views. |
-| Match engine | [Scheduler](server/simulator.js), [scoring](server/score.js), [cricket rules](shared/cricket.js) | Generate one ball at a time and reconstruct the score from recorded deliveries. |
+| Match engine | [Scheduler](server/simulator.js), [scoring](shared/scoreboard.js), [cricket rules](shared/cricket.js) | Generate one ball at a time and reconstruct the score from recorded deliveries. |
 | Persistence | [Repository](server/repository.js), [schema](server/schema.sql) | Serialize writes, preserve the sequence and settle each eligible pick once. |
 | Distribution | [Pub/sub](server/pubsub.js), [hub](server/hub.js) | Route committed events to sockets following that match. |
 | Language features | [AI service](server/ai.js), [questions](shared/questions.js), [validators](server/grounding.js) | Compute a fact first, then check any proposed rewrite before using it. |
@@ -127,7 +127,9 @@ sequenceDiagram
 
 Hosted workers read the scoreboard and latest committed event ID together. The socket replays missed deliveries from the balls table and discards journal batches through that ID. This prevents a worker returning from idle from sending old scoreboards again. Live latency counters count only deliveries sent to connected fans.
 
-Where supported, the hub compresses public scoreboard frames of at least 1 KiB using WebSocket per-message deflate. Ball frames bypass compression. Clients without the extension receive the same JSON.
+The app requests `compact=1`. Each live ball carries the server totals for runs, wickets and legal balls. The browser uses the [same scoring function](shared/scoreboard.js) and immediately requests a snapshot on mismatch. A full scorecard follows each completed over, innings change or catch-up. A fresh commentary line can replace the local line asynchronously. Default WebSocket subscribers continue to receive every scoreboard.
+
+On busy connections the hub sends the ball first, then spreads supporting frames across a 20–65 ms window. Subsequent events keep their order. Replay bypasses this window. Where supported, the hub compresses public scoreboard frames of at least 1 KiB using WebSocket per-message deflate. Ball frames bypass compression. Clients without the extension receive the same JSON.
 
 **Recovering a silent stream.** The [browser transport](client/stream.js) watches scoreboard progress independently of pings, chat and commentary. At the standard 2.5-second match pace, 3.8 seconds without a new score starts an HTTP catch-up and replaces the stalled socket without waiting for its close handshake. While disconnected, it requests just the missing current-game balls with the new snapshot every 1.25 seconds after the previous request finishes. A late response cannot overwrite a newer delivery. Once the new socket advances the score, the polling stops. A tab returning to the foreground checks immediately. On a cold visit with a cache over one minute old, the client loads the active match in one request before opening a new socket at its current sequence. This avoids replaying unrelated games from a previous day.
 

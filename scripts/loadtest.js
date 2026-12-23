@@ -5,6 +5,9 @@ const base = process.env.BASE_URL || 'http://127.0.0.1:' + port
 const clients = Number(process.env.CLIENTS || 50)
 const sample = Number(process.env.BALLS || 8)
 const ramp = Number(process.env.CONNECT_INTERVAL_MS || 0)
+const compact = process.env.COMPACT === '1'
+assert.ok(Number.isSafeInteger(clients) && clients > 0)
+assert.ok(Number.isSafeInteger(sample) && sample > 0)
 assert.ok(Number.isSafeInteger(ramp) && ramp >= 0 && ramp <= 1000)
 // Bound remote clock offset with the start and end of each metrics request.
 // Use the upper bound for the latency check, so asymmetric links cannot make
@@ -25,11 +28,15 @@ async function clockBounds() {
   return { min: Math.floor(min), max: Math.ceil(max) }
 }
 const clock = await clockBounds()
-const url = base.replace(/^http/, 'ws') + '/ws?matchId=demo&since='
+const url =
+  base.replace(/^http/, 'ws') + '/ws?matchId=demo&' + (compact ? 'compact=1&' : '') + 'since='
 const state = await (await fetch(base + '/api/matches/demo')).json()
+assert.ok(Number.isSafeInteger(state.seq), 'No valid starting sequence')
 const sockets = [],
   last = Array(clients).fill(state.seq),
-  latencies = []
+  latencies = [],
+  creationTimes = new Map(),
+  caughtUp = new Set()
 let ready = 0,
   first
 const timers = []
@@ -50,17 +57,19 @@ await new Promise((resolve, reject) => {
     socket.on('message', (raw) => {
       try {
         const m = JSON.parse(raw)
-        if (m.type === 'scoreboard' && m.caughtUp !== undefined && ++ready === clients)
-          first = Math.max(...last) + 1
+        if (m.type === 'scoreboard' && m.caughtUp !== undefined) {
+          assert(!caughtUp.has(i), 'Duplicate replay acknowledgement')
+          caughtUp.add(i)
+          if (++ready === clients) first = Math.max(...last) + 1
+        }
         if (m.type !== 'ball') return
         assert.equal(m.seq, last[i] + 1, 'Missing or duplicate ball on client ' + i)
         last[i] = m.seq
         if (first && m.seq >= first && m.seq < first + sample) {
           const elapsed = Math.ceil(now() + clock.max - m.ts)
-          assert.ok(
-            elapsed >= 0 && elapsed < 1000,
-            'Latency ' + elapsed + 'ms for ' + m.seq + ' on client ' + i,
-          )
+          assert.ok(Number.isSafeInteger(elapsed) && elapsed >= 0, 'Invalid delivery timestamp')
+          if (!creationTimes.has(m.seq)) creationTimes.set(m.seq, m.ts)
+          assert.equal(m.ts, creationTimes.get(m.seq), 'Timestamp differs across clients')
           latencies.push(elapsed)
           if (latencies.length === sample * clients) resolve()
         }
@@ -80,12 +89,23 @@ await new Promise((resolve, reject) => {
   for (const timer of timers) clearTimeout(timer)
   for (const ws of sockets) ws.terminate()
 })
-console.log({
-  clients,
-  connectIntervalMs: ramp,
-  first,
-  last: first + sample - 1,
-  deliveries: latencies.length,
-  clockOffsetBoundsMs: clock,
-  maxUpperBoundMs: Math.max(...latencies),
-})
+latencies.sort((a, b) => a - b)
+const percentile = (p) => latencies[Math.ceil(p * latencies.length) - 1]
+const late = latencies.filter((ms) => ms >= 1000).length
+console.log(
+  JSON.stringify({
+    clients,
+    compact,
+    connectIntervalMs: ramp,
+    first,
+    last: first + sample - 1,
+    deliveries: latencies.length,
+    underOneSecond: latencies.length - late,
+    clockOffsetBoundsMs: clock,
+    p50UpperBoundMs: percentile(0.5),
+    p95UpperBoundMs: percentile(0.95),
+    maxUpperBoundMs: percentile(1),
+  }),
+)
+assert.equal(creationTimes.size, sample)
+assert.equal(late, 0, late + ' deliveries outside the strict one-second bound')

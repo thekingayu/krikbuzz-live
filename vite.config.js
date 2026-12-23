@@ -12,6 +12,9 @@ export default defineConfig({
       generateBundle(options, bundle) {
         const home = bundle['index.html']
         if (!home) this.error('Missing index page')
+        const commit = process.env.VERCEL_GIT_COMMIT_SHA
+        if (/^[0-9a-f]{40}$/.test(commit || ''))
+          this.emitFile({ type: 'asset', fileName: 'release.json', source: JSON.stringify({ commit }) })
         for (const name of Object.keys(pages)) {
           const source = String(home.source).replace(
             /<title>.*?<\/title>/,

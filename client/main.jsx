@@ -27,6 +27,7 @@ import { Scorecard, Hero, Probability, Summary, Charts } from './Score'
 import { Board, Chat, Feed, Ask, Predict, Digest } from './Fans'
 import { Admin, Login, Preferences, shareScore } from './Account'
 import { Brand, Retry, Loading, Modal } from './common'
+import { InstallApp, isStandalone } from './InstallApp'
 import { Replay, Matchups, AudioOptions, ToolRail, useAudio } from './MatchTools'
 import { nextOver } from '../shared/cricket'
 import './styles.css'
@@ -54,7 +55,7 @@ const active = () => {
 }
 const phoneTabs = ['Live', 'Analytics', 'Predict', 'Ask']
 const names = tabs.map(([v]) => v.toLowerCase())
-function Footer({ install }) {
+function Footer({ download }) {
   function toTop() {
     document.querySelector('main')?.focus({ preventScroll: true })
     window.scrollTo({
@@ -70,11 +71,9 @@ function Footer({ install }) {
         <div className="footer-brand">
           <Brand />
           <p>Simulated T20 cricket · Mumbai vs Delhi</p>
-          {install && (
-            <button className="text-action" onClick={() => install.prompt()}>
-              <Download size={16} /> Install app
-            </button>
-          )}
+          <button className="footer-download" onClick={download}>
+            <Download size={16} /> Download app
+          </button>
         </div>
         <div className="footer-links">
           <h2>Match centre</h2>
@@ -97,7 +96,7 @@ function Footer({ install }) {
       </div>
       <div className="footer-credit">
         <span>
-          Made with <Heart size={15} fill="currentColor" aria-hidden />
+          Made with <Heart className="beating-heart" size={16} fill="currentColor" aria-hidden />
           <span className="sr-only">love</span> by <b>Ayush</b>
         </span>
         <button onClick={toTop}>
@@ -111,8 +110,12 @@ function App() {
   const [view, setView] = useState(active()),
     [theme, setTheme] = useState(read('theme', 'dark')),
     [session, setSession] = useState(read('session')),
-    [dialog, setDialog] = useState(''),
-    [install, setInstall] = useState(null)
+    [dialog, setDialog] = useState(() =>
+      new URLSearchParams(location.search).get('install') === '1' ? 'install' : '',
+    ),
+    [install, setInstall] = useState(null),
+    [installed, setInstalled] = useState(isStandalone)
+  const download = () => setDialog('install')
   const [toast, setToast] = useState(null),
     [bursts, setBursts] = useState([]),
     [missed, setMissed] = useState(0)
@@ -209,7 +212,15 @@ function App() {
       e.preventDefault()
       setInstall(e)
     }
-    const done = () => setInstall(null)
+    const done = () => {
+      setInstall(null)
+      setInstalled(true)
+    }
+    const url = new URL(location.href)
+    if (url.searchParams.has('install')) {
+      url.searchParams.delete('install')
+      history.replaceState({}, '', url)
+    }
     const expired = () => {
       finish(null)
       notify('Your session ended. Please log in again.')
@@ -332,6 +343,14 @@ function App() {
           </nav>
           <div className="tools">
             <button
+              className="icon get-app"
+              title="Download app"
+              aria-label="Download app"
+              onClick={download}
+            >
+              <Download size={20} />
+            </button>
+            <button
               className="icon"
               onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
               title="Switch theme"
@@ -376,6 +395,9 @@ function App() {
               </a>
             ))}
           </div>
+          <button className="menu-download secondary" onClick={download}>
+            <Download size={18} /> Download app
+          </button>
         </Modal>
       )}
       <main className="wrap" tabIndex={-1}>
@@ -465,7 +487,15 @@ function App() {
           </>
         )}
       </main>
-      <Footer install={install} />
+      <Footer download={download} />
+      {dialog === 'install' && (
+        <InstallApp
+          close={close}
+          prompt={install}
+          installed={installed}
+          clear={() => setInstall(null)}
+        />
+      )}
       {dialog === 'replay' && m && <Replay m={m} balls={balls} close={close} />}
       {dialog === 'duel' && <Matchups balls={balls} close={close} />}
       {dialog === 'audio' && <AudioOptions audio={audio} close={close} />}
@@ -479,7 +509,7 @@ function App() {
       {dialog === 'settings' && (
         <Preferences
           user={user}
-          install={install}
+          download={download}
           notify={notify}
           close={close}
           logout={() => finish(null)}

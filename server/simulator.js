@@ -9,9 +9,10 @@ export function simulator(repo, bus, ai, push) {
     if (!result) return
     const { b, match, overStart, results, summary, line } = result
     if (overStart) emit({ type: 'over_start', game: b.game, innings: b.innings, over: b.over })
-    emit({ type: 'ball', ...b })
+    const score = match.scoreboard
+    emit({ type: 'ball', ...b, score: [score.runs, score.wickets, score.legalBalls] })
     emit({ type: 'commentary', seq: b.seq, text: line })
-    emit({ type: 'scoreboard', match })
+    emit({ type: 'scoreboard', match, delivery: true })
     ai.enqueue(async () => {
       const text = await ai.commentary(b)
       if (stopped || !text) return
