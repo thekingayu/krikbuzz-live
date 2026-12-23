@@ -30,6 +30,41 @@ function fixture(fetchScore) {
   return { sockets, events, states, stream }
 }
 afterEach(() => vi.useRealTimers())
+it('loads the active game before opening a socket for a day-old cache', async () => {
+  vi.useFakeTimers()
+  const latest = { ...score(21538), game: 89, startSeq: 21537 }
+  const open = vi.fn(() => ({ close: vi.fn() }))
+  const fetchScore = vi.fn(async () => ({ ...latest, balls: [{ seq: 21537 }, { seq: 21538 }] }))
+  const emit = vi.fn()
+  const stream = startStream({
+    initial: score(2),
+    lastBallAt: Date.now() - 86400000,
+    open,
+    fetchScore,
+    online: () => true,
+    token: () => null,
+    emit,
+    status: vi.fn(),
+  })
+  await vi.advanceTimersByTimeAsync(1)
+  expect(fetchScore).toHaveBeenCalledWith(0, expect.anything())
+  expect(open).toHaveBeenCalledExactlyOnceWith(21538)
+  expect(emit).toHaveBeenCalledWith(expect.objectContaining({ match: latest, after: 21536 }))
+  stream.stop()
+})
+it('recovers all 18 missed deliveries on a socket error without waiting for close', async () => {
+  const balls = Array.from({ length: 18 }, (_, i) => ({ seq: i + 3 }))
+  const { sockets, events, stream } = fixture(async () => ({ ...score(20), balls }))
+  sockets[0].onerror()
+  await vi.advanceTimersByTimeAsync(700)
+  expect(events.at(-1)).toMatchObject({ type: 'snapshot', after: 2, balls })
+  expect(sockets[1].since).toBe(20)
+  sockets[1].message({ type: 'scoreboard', match: score(20), caughtUp: 0 })
+  sockets[1].message({ type: 'ball', seq: 21 })
+  sockets[1].message({ type: 'scoreboard', match: score(21) })
+  expect(events.at(-1).match.seq).toBe(21)
+  stream.stop()
+})
 it('recovers before two more deliveries even when the old socket still receives heartbeats', async () => {
   const fetchScore = vi.fn(async () => ({ ...score(3), balls: [{ seq: 3 }] }))
   const { sockets, events, states, stream } = fixture(fetchScore)

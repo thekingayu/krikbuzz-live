@@ -127,9 +127,12 @@ export function useLive(onEvent) {
     const valid =
       saved &&
       (saved.seq < saved.startSeq ||
-        (rows?.at(-1)?.seq === saved.seq && rows[0]?.seq === saved.startSeq))
+        (rows?.at(-1)?.seq === saved.seq &&
+          rows[0]?.seq === saved.startSeq &&
+          rows.length === saved.seq - saved.startSeq + 1))
     const client = startStream({
       initial: valid ? saved : null,
+      lastBallAt: rows?.at(-1)?.ts,
       online: () => navigator.onLine,
       open: (since) =>
         new WebSocket(

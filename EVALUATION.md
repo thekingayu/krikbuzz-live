@@ -42,7 +42,7 @@ The clean installation, production build, automated suite, accelerated traffic c
 
 | Check | Result |
 | --- | --- |
-| `npm test` | 50 tests passed across ten files, including the [Vercel preview checks](test/vercel.test.js) |
+| `npm test` | 52 tests passed across ten files, including the [Vercel preview checks](test/vercel.test.js) |
 | `npm run build` | Production build passed with ten page URLs plus the root document |
 | `npm run test:gemini` | Four real checks passed in one run with Gemini 3.5 Flash-Lite. Commentary 2,398 ms, grounded answer 1,027 ms, accepted chat 1,033 ms, denied chat 663 ms. The blocked message returned 422 and never appeared in storage. Separate runs saw intermittent Google 503 errors and timeouts. In these cases the local response remains available and the real API test reports a failed check. |
 | `npm run loadtest` against the local server | 50 clients × 8 consecutive balls, 400 of 400 received, maximum upper bound 16 ms |

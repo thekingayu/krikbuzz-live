@@ -102,7 +102,7 @@ Run these from the repository root. The latency results below are from local run
 
 | Command | What it checks | Recorded result |
 | --- | --- | --- |
-| `npm test` | Rules, API contract, permissions, archive, UI calculations and Vercel routes | **50 passed** in 10 files |
+| `npm test` | Rules, API contract, permissions, archive, UI calculations and Vercel routes | **52 passed** in 10 files |
 | `npm run build` | Production build | Root and 10 page URLs |
 | `npm run loadtest` | Running server, 50 clients × 8 balls | **400/400**, maximum upper bound 16 ms |
 | `npm run reconnect` | Running server, interrupted connection | Ordered replay through live delivery |

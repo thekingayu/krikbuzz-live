@@ -329,7 +329,7 @@ export function Feed({ balls, mini, catchUp, rail }) {
                   </strong>
                   {hi ? (
                     <p>{template(b, true)}</p>
-                  ) : b.commentary ? (
+                  ) : (
                     <p>
                       {!!b.generated && (
                         <span className="model-badge">
@@ -337,10 +337,8 @@ export function Feed({ balls, mini, catchUp, rail }) {
                           Gemini
                         </span>
                       )}
-                      {b.commentary}
+                      {b.commentary || template(b)}
                     </p>
-                  ) : (
-                    <div className="skeleton mt-2" />
                   )}
                 </div>
               </div>

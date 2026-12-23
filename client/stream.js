@@ -1,7 +1,10 @@
 // A responsive socket is one that advances the score. Heartbeats, reactions
 // and AI text are useful, but none of them prove a new score was delivered.
-export function startStream({ initial, open, fetchScore, emit, status, online, token }) {
-  let head = initial
+export function startStream({ initial, lastBallAt, open, fetchScore, emit, status, online, token }) {
+  // Keep an old score visible offline, but on a cold visit load the active game
+  // in one response instead of replaying thousands of balls from prior games.
+  const oldCache = lastBallAt != null && Date.now() - lastBallAt > 60000
+  let head = oldCache ? null : initial
   let seq = head?.seq ?? 0
   let ws, reconnect, watch, poll, request
   let stopped = false,
@@ -145,7 +148,7 @@ export function startStream({ initial, open, fetchScore, emit, status, online, t
       retry()
       refresh()
     }
-    ws.onerror = () => ws?.close()
+    ws.onerror = stale
   }
   function identify(value) {
     if (ws?.readyState === 1 && value !== undefined)
