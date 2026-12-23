@@ -50,14 +50,16 @@ BEGIN
   INSERT INTO public.kb_budget VALUES(channel,current_ms);
   RETURN 0;
 END $$;
-CREATE OR REPLACE FUNCTION public.kb_reserve_v1(feature text, at_ms double precision, cap integer, spacing integer)
+CREATE OR REPLACE FUNCTION public.kb_reserve_v2(feature text, at_ms double precision, cap integer, spacing integer)
 RETURNS boolean LANGUAGE plpgsql VOLATILE SET lock_timeout='350ms' AS $$
 DECLARE
   used integer;
   recent integer;
   previous double precision;
 BEGIN
-  PERFORM pg_advisory_xact_lock(70002);
+  -- The old multi-request transaction could strand 70002 on a suspended
+  -- connection. Keep the same durable usage history with a new statement lock.
+  PERFORM pg_advisory_xact_lock(70005);
   SELECT count(*),count(*) FILTER(WHERE ts>at_ms-60000),max(ts) FILTER(WHERE kind=feature)
     INTO used,recent,previous FROM public.kb_budget
     WHERE kind NOT LIKE 'chat:%' AND ts>at_ms-86400000;
@@ -156,7 +158,7 @@ export async function postgres(config) {
   const account = (email) => one('SELECT * FROM kb_users WHERE email=$1', email)
   // Serialize cold starts. Skip DDL and bcrypt on ordinary warm-up paths.
   const version = await one(`SELECT to_regclass('public.kb_settings') present,
-    to_regprocedure('public.kb_reserve_v1(text,double precision,integer,integer)') slots`)
+    to_regprocedure('public.kb_reserve_v2(text,double precision,integer,integer)') slots`)
   if (!version.present || !version.slots)
     await transaction(async (q) => {
       await q('SELECT pg_advisory_xact_lock(70001)')
@@ -244,7 +246,7 @@ export async function postgres(config) {
     })
   }
   const quota = async (kind, now, cap, spacing) =>
-    (await one('SELECT public.kb_reserve_v1($1,$2,$3,$4) ok', kind, now, cap, spacing)).ok
+    (await one('SELECT public.kb_reserve_v2($1,$2,$3,$4) ok', kind, now, cap, spacing)).ok
   const chatDelay = async (uid) =>
     (await one('SELECT public.kb_chat_delay_v1($1) delay', uid)).delay
   const repo = {

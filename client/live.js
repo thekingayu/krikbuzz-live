@@ -175,6 +175,20 @@ export function useLive(onEvent) {
   return { match, balls, status, retry: () => setRetry((n) => n + 1), identify }
 }
 
+// Mobile browsers can support persistent service worker notifications while
+// rejecting the page-level Notification constructor. Use the same tag as push.
+export async function showWicket(e) {
+  const title = 'Wicket! · Krikbuzz Live'
+  const options = {
+    body: e.dismissed + ' is out! Wicket for ' + e.bowler + '.',
+    icon: '/icon-192.png',
+    tag: 'wicket-' + e.seq,
+  }
+  const worker = await navigator.serviceWorker?.getRegistration()
+  if (worker?.active) return worker.showNotification(title, options)
+  new Notification(title, options)
+}
+
 export async function alerts(enabled) {
   if (!('Notification' in window)) throw Error('Notifications are unavailable in this browser.')
   if (enabled && (await Notification.requestPermission()) !== 'granted')
@@ -190,13 +204,16 @@ export async function alerts(enabled) {
       if (enabled) {
         if (!sub) {
           const { key } = await api('/push/key')
-          sub = await reg.pushManager.subscribe({
-            userVisibleOnly: true,
-            applicationServerKey: Uint8Array.from(
-              atob(key.replace(/-/g, '+').replace(/_/g, '/')),
-              (ch) => ch.charCodeAt(0),
-            ),
-          })
+          sub = await Promise.race([
+            reg.pushManager.subscribe({
+              userVisibleOnly: true,
+              applicationServerKey: Uint8Array.from(
+                atob(key.replace(/-/g, '+').replace(/_/g, '/')),
+                (ch) => ch.charCodeAt(0),
+              ),
+            }),
+            new Promise((_, reject) => setTimeout(reject, 6000)),
+          ])
         }
         await api('/push', sub.toJSON())
         push = true

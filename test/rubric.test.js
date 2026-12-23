@@ -122,7 +122,10 @@ it('honours AI moderation and excludes known benign sport phrases', async () => 
   expect((await ai.moderate('A model review case')).allowed).toBe(false)
   for (const text of ['kill it', 'what a hit', 'bowler got smashed'])
     expect((await ai.moderate(text)).allowed).toBe(true)
-  for (const text of ['chutiye', 'f.u.c.k you', 'मर जा कमीने', 'you dumbass'])
+  for (const text of ['chutiye', 'f.u.c.k you', 'मर जा कमीने', 'you dumbass',
+    'You are an embarrassment to your entire family and a disgrace to humanity.',
+    "You're a waste of space",
+  ])
     expect(localModerate(text).allowed).toBe(false)
 })
 it('handles concurrent duplicate picks, publishes private results and public polls, and archives resets', async () => {

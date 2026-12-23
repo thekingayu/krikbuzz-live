@@ -22,7 +22,7 @@ import {
   Heart,
   ArrowUp,
 } from 'lucide-react'
-import { useLive, useResource, api, path, read, save } from './live'
+import { useLive, useResource, api, path, read, save, showWicket } from './live'
 import { Scorecard, Hero, Probability, Summary, Charts } from './Score'
 import { Board, Chat, Feed, Ask, Predict, Digest } from './Fans'
 import { Admin, Login, Preferences, shareScore } from './Account'
@@ -146,12 +146,7 @@ function App() {
     if (e.type === 'wicket') {
       notify('Wicket! ' + e.dismissed + ' is out.')
       if (read('alerts') && !read('push') && window.Notification?.permission === 'granted') {
-        try {
-          new Notification('Wicket! · Krikbuzz Live', {
-            body: e.dismissed + ' is out.',
-            icon: '/icon-192.png',
-          })
-        } catch {}
+        showWicket(e).catch(() => {})
       }
     }
     if (e.type === 'reactions') {

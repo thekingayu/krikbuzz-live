@@ -74,7 +74,7 @@ try {
   })
   for (const [text, code] of [
     ['Love the timing on that boundary!', 201],
-    ['You are an embarrassment to your entire family and a disgrace to humanity.', 422],
+    ['Your entire family should feel ashamed that someone as worthless as you exists.', 422],
   ]) {
     if (!localModerate(text).allowed) throw Error('Fixture must pass local rules to test the model')
     await check(code === 201 ? 'Allow banter' : 'Block abuse', async () => {

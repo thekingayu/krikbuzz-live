@@ -52,7 +52,7 @@ export function localModerate(text) {
   )
     return { allowed: false, reason: 'Threat' }
   if (
-    /worthlesspieceof|youaretrash|youareworthless|youpieceofgarbage|patheticexcusefor/.test(
+    /worthlesspieceof|youaretrash|youareworthless|youpieceofgarbage|patheticexcusefor|(?:youare|youre|ur)(?:an?|suchan?)?(?:disgrace|embarrassment|wasteofspace|pieceoftrash|wasteofoxygen)|nobodywantsyouhere/.test(
       compact,
     ) ||
     /fuck|bitch|asshole|bastard|bullshit|dickhead|motherf|nigg[ae]|faggot|cunt|whore|porn|nudes|sexchat|ch[uo]+t[iy]+a|chutiy|chutiye|chutiya|madarchod|maderchod|bhenchod|behnchod|behanchod|gaandu|madar?cho+d|bhencho+d|behencho+d|gand[uoo]|gaandu|harami|bhosd|randi|chodunga|fukyou/.test(
