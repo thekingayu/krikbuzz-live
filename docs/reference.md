@@ -66,6 +66,8 @@ The admin pause state, last ball, break deadline and game survive restarts. A re
 
 ## HTTP and WebSocket contract
 
+For optional voice input, `POST /api/matches/demo/voice` accepts raw `audio/wav` with the recorder’s 44-byte PCM header, mono 16-bit samples at 16 kHz and up to eight seconds of audio. It returns `{ "question": "..." }` for review. Only submit a recording after the fan has opted in. The endpoint requires Gemini quota. A 422 indicates that no transcript is available.
+
 `GET /api/matches/demo?include=balls&since=45` returns the current scoreboard and only current-game deliveries newer than 45 through that snapshot. Use the separate balls route for replay across games.
 
 Routes return JSON. Send `Authorization: Bearer <token>` for user actions. Login and signup return a token and the public user fields. Errors use `{"error":"message"}`. Blocked chat adds a reason. Rate limits return Retry-After in seconds. Replace `:id` with `demo`.

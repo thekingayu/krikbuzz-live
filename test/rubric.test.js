@@ -14,6 +14,39 @@ const path = '/api/matches/demo'
 const provider = (fn) => ({ models: { generateContent: vi.fn(fn) } })
 afterEach(() => vi.useRealTimers())
 
+it('limits voice to a small PCM recording and returns editable text only', async () => {
+  const svc = await createApp(cfg, false)
+  const question = 'Who is the top scorer?'
+  const model = provider(async () => ({ text: JSON.stringify({ question }) }))
+  const transcribe = createAI(cfg, model).transcribe
+  vi.spyOn(svc.ai, 'transcribe').mockImplementation(transcribe)
+  const bytes = Buffer.alloc(3244)
+  bytes.write('RIFF')
+  bytes.writeUInt32LE(bytes.length - 8, 4)
+  bytes.write('WAVEfmt ', 8)
+  bytes.writeUInt32LE(16, 16)
+  bytes.writeUInt16LE(1, 20)
+  bytes.writeUInt16LE(1, 22)
+  bytes.writeUInt32LE(16000, 24)
+  bytes.writeUInt32LE(32000, 28)
+  bytes.writeUInt16LE(2, 32)
+  bytes.writeUInt16LE(16, 34)
+  bytes.write('data', 36)
+  bytes.writeUInt32LE(3200, 40)
+  const post = (data) => request(svc.server).post(path + '/voice').type('audio/wav').send(data)
+  try {
+    await post(Buffer.alloc(256046)).expect(413)
+    await post(Buffer.alloc(3244)).expect(400)
+    await post(bytes).expect(200, { question })
+    await post(bytes).expect(429)
+    expect(model.models.generateContent).toHaveBeenCalledTimes(1)
+    expect(model.models.generateContent.mock.calls[0][0].contents[0].parts[1].inlineData)
+      .toEqual({ mimeType: 'audio/wav', data: bytes.toString('base64') })
+  } finally {
+    await svc.close()
+  }
+})
+
 it('never waits longer than a normal delivery for the next innings or game', () => {
   const r = repository(cfg)
   try {

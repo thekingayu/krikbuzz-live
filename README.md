@@ -60,6 +60,10 @@ The desktop header and mobile **More** menu open the same pages. Each has its ow
 
 **On your phone** you can install the app, save a scorecard as a PNG and opt into wicket alerts. After an online visit, the saved scorecard and common questions work offline. Voice, installation and background alerts depend on the browser, permissions and a secure context. See the [device checklist](EVALUATION.md#before-a-public-evaluation).
 
+**Ask by voice** using the microphone on [Ask](https://krikbuzz-live-delta.vercel.app/ask), or expand **Record a question with Gemini**. Record for up to eight seconds. Choose **Discard** to keep the clip private or **Transcribe** to send it to Gemini. Check the text before tapping **Ask**. If the free allowance is exhausted, type the question instead.
+
+**Save a scorecard** from **Live → Full scorecard → Save score as PNG**. The separate share button uses the device share menu where available.
+
 ## How the chase ended
 
 ![Delhi reached 186 for 1 in 16.1 overs and won by nine wickets. The runs chart shows Delhi ahead of Mumbai throughout most of the chase. Ishaan Patel led all batters with 101 off 60.](docs/analytics.png)
@@ -145,7 +149,7 @@ Run these from the repository root. The latency results below are from local run
 
 | Command | What it checks | Recorded result |
 | --- | --- | --- |
-| `npm test` | Rules, API contract, permissions, archive, UI calculations and Vercel routes | **60 passed** in 12 files |
+| `npm test` | Rules, API contract, permissions, archive, voice, UI calculations and Vercel routes | **61 passed** in 12 files |
 | `npm run build` | Production build | Root and 10 page URLs |
 | `npm run loadtest` | Running server, 50 clients × 8 balls | **400/400**, maximum upper bounds of 8 ms (default) and 10 ms (compact) |
 | `npm run reconnect` | Running server, interrupted connection | Ordered replay through live delivery |

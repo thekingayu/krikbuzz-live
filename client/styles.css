@@ -1037,6 +1037,25 @@ input {
 select {
   font-size: 14px;
 }
+.voice-option {
+  margin-top: 12px;
+  font-size: 14px;
+  color: var(--ink);
+}
+.voice-option summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: 600;
+  padding-block: 6px;
+}
+.voice-option[open] {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 14px;
+}
+.voice-option [role='status']:not(:empty) {
+  margin-top: 10px;
+}
 .ask .composer {
   padding-inline: 0;
   border: 0;

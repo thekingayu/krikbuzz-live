@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import {
   Share2,
+  Download,
   TrendingUp,
   Info,
   Users,
@@ -191,7 +192,7 @@ function Table({ s, bowling, full }) {
     </table>
   )
 }
-export function Scorecard({ s, rail }) {
+export function Scorecard({ s, rail, download }) {
   const [full, setFull] = useState(false)
   const pair = s.partnership
   const a = pair.byPlayer[s.striker] || 0,
@@ -219,6 +220,9 @@ export function Scorecard({ s, rail }) {
       {rail}
       {full && (
         <Modal title="Full scorecard" wide close={() => setFull(false)}>
+          <button className="secondary mx-4 mt-4" onClick={download}>
+            <Download size={16} /> Save score as PNG
+          </button>
           {[s.first, s].filter(Boolean).map((x) => (
             <div className="innings" key={x.innings}>
               <h3>

@@ -120,7 +120,7 @@ export async function createApp(config = settings(), auto = true) {
       if (req.params.id !== 'demo') fail(404, 'Match not found')
       // Chat performs its own atomic publication. Never hold the composer
       // behind simulation or an unrelated read of the live score.
-      if (req.path !== '/chat') await repo.touch?.()
+      if (!['/chat', '/voice'].includes(req.path)) await repo.touch?.()
       req.matchId = req.params.id
       next()
     },
@@ -213,6 +213,21 @@ export async function createApp(config = settings(), auto = true) {
     const message = await repo.sendChat(req.matchId, req.user, text)
     await bus.publish(req.matchId, { type: 'chat', ...message })
     res.status(201).json(message)
+  })
+  router.post('/voice', limit(3, 60000), express.raw({ type: 'audio/wav', limit: 256044 }), async (req, res) => {
+    // Only the recorder's mono 16 kHz PCM format, at most eight seconds.
+    const b = req.body
+    if (
+      !Buffer.isBuffer(b) || b.length < 3244 || b.length % 2 ||
+      b.toString('latin1', 0, 4) !== 'RIFF' || b.readUInt32LE(4) !== b.length - 8 ||
+      b.toString('latin1', 8, 16) !== 'WAVEfmt ' || b.readUInt32LE(16) !== 16 ||
+      b.readUInt16LE(20) !== 1 || b.readUInt16LE(22) !== 1 || b.readUInt32LE(24) !== 16000 ||
+      b.readUInt32LE(28) !== 32000 || b.readUInt16LE(32) !== 2 || b.readUInt16LE(34) !== 16 ||
+      b.toString('latin1', 36, 40) !== 'data' || b.readUInt32LE(40) !== b.length - 44
+    ) fail(400, 'Send a short voice recording.')
+    const question = await ai.transcribe(b)
+    if (!question) fail(422, 'No transcript available. Try the microphone or type your question.')
+    res.set('X-Transcription-Source', 'Gemini').json({ question })
   })
   router.post('/ask', limit(20, 60000), async (req, res) => {
     const q = clean(req.body?.question)

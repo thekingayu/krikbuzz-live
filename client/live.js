@@ -17,13 +17,14 @@ export const path = '/matches/demo'
 export async function api(url, body, method, signal) {
   const signingIn = ['/auth/login', '/auth/signup', '/auth/key'].includes(url)
   const session = signingIn ? null : read('session')
+  const audio = body instanceof Uint8Array
   const r = await fetch('/api' + url, {
     method: method || (body ? 'POST' : 'GET'),
     headers: {
-      'Content-Type': 'application/json',
+      'Content-Type': audio ? 'audio/wav' : 'application/json',
       ...(session ? { Authorization: 'Bearer ' + session.token } : {}),
     },
-    body: body ? JSON.stringify(body) : undefined,
+    body: audio ? body : body ? JSON.stringify(body) : undefined,
     signal: signal ?? AbortSignal.timeout(signingIn ? 20000 : 12000),
   }).catch((e) => {
     if (e.name === 'TimeoutError') throw Error('The server took too long. Please retry.')
@@ -36,7 +37,7 @@ export async function api(url, body, method, signal) {
     const msg =
       r.status === 429
         ? 'Slow down. Try again in ' + r.headers.get('Retry-After') + 's.'
-        : r.status === 422
+          : r.status === 422 && data.reason
           ? data.error + ' · ' + data.reason
           : data.error === 'locked'
             ? 'That over has already started.'

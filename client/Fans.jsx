@@ -20,6 +20,7 @@ import {
 import { nextOver, buckets, template, overLabel } from '../shared/cricket'
 import { Heading, Link, Chip, Resource, Modal } from './common'
 import { cachedAnswer } from '../shared/offline'
+import { Voice } from './Voice'
 import { path, api, read, save, useResource } from './live'
 
 export function Predict({ m, picks, user, login, notify, history = false, crowd }) {
@@ -492,7 +493,7 @@ export function Ask({ notify, match, balls, status }) {
   }
   function voice() {
     const Speech = window.SpeechRecognition || window.webkitSpeechRecognition
-    if (!Speech) return notify('Speech input is unavailable here. Type a question instead.')
+    if (!Speech) return notify('Browser dictation is unavailable. Try recording below or type.')
     if (listening) {
       recog.current?.stop()
       return
@@ -500,7 +501,9 @@ export function Ask({ notify, match, balls, status }) {
     const r = (recog.current = new Speech())
     r.lang = lang
     r.onresult = (e) => setQuestion(e.results[0][0].transcript)
-    r.onerror = () => notify('Microphone unavailable. You can still type your question.')
+    r.onerror = (e) => notify(e.error === 'no-speech'
+      ? 'No speech detected. Try again or record a question below.'
+      : 'Dictation unavailable. Try recording below or type.')
     r.onend = () => setListening(false)
     try {
       r.start()
@@ -589,6 +592,7 @@ export function Ask({ notify, match, balls, status }) {
           <ArrowRight size={19} />
         </button>
       </form>
+      {status !== 'offline' && <Voice fill={setQuestion} disabled={busy || listening} />}
       <label className="read-option">
         <input
           type="checkbox"

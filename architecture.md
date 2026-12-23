@@ -201,6 +201,8 @@ When the over ends, settlement updates rows with `scored = 0`. A chase can finis
 
 ## Ask the match
 
+Fans can dictate with their browser or record a short question. In the recorder, the clip stays on the device until the fan selects **Transcribe**. The voice endpoint accepts at most eight seconds of mono 16 kHz PCM WAV, limits requests to three per minute per user or IP on each instance, and uses the shared model budget. [Gemini audio transcription](https://ai.google.dev/gemini-api/docs/audio) returns editable text. Krikbuzz does not persist the clip. The fan submits the question separately through the same recorded-fact checks used for typed questions.
+
 > Who is the highest scorer from previous to previous match?
 
 In the recorded demo, game 19 was live. The second most recent completed game was 17. The server compared batters across its two innings and found **Ishaan Patel, 101 off 60**. A reset in between would have been skipped.

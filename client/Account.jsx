@@ -317,7 +317,7 @@ export function Admin({ m, notify }) {
     </section>
   )
 }
-export async function shareScore(m, notify) {
+export async function shareScore(m, notify, download = false) {
   const canvas = document.createElement('canvas')
   canvas.width = 1200
   canvas.height = 630
@@ -360,7 +360,7 @@ export async function shareScore(m, notify) {
   )
   const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'))
   const file = new File([blob], 'krikbuzz-score.png', { type: 'image/png' })
-  if (navigator.canShare?.({ files: [file] })) {
+  if (!download && navigator.canShare?.({ files: [file] })) {
     await navigator.share({ title: 'Krikbuzz Live', files: [file] })
     return
   }

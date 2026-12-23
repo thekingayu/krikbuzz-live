@@ -302,7 +302,9 @@ function App() {
   )
   const stats = m && (
     <>
-      <Scorecard s={s} rail={rail} />
+      <Scorecard s={s} rail={rail} download={() =>
+        shareScore(m, notify, true).catch(() => notify('Couldn’t save the score. Please retry.'))
+      } />
       <Summary rows={m.summaries} />
     </>
   )
