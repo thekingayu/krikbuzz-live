@@ -27,7 +27,7 @@ jobs:
             sleep 5
           done
           exit 1
-      - name: Three consecutive runs and a compact browser stream
+      - name: Three consecutive runs per stream and a reconnect
         run: |
           failures=0
           report() {
@@ -38,7 +38,9 @@ jobs:
             node scripts/loadtest.js > result.txt || failures=1
             report
           done
-          COMPACT=1 node scripts/loadtest.js > result.txt || failures=1
-          report
+          for round in 1 2 3; do
+            COMPACT=1 node scripts/loadtest.js > result.txt || failures=1
+            report
+          done
           node scripts/reconnect.js
           exit "$failures"

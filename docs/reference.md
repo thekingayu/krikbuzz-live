@@ -128,7 +128,7 @@ stream.onmessage = ({ data }) => {
 
 ### WebSocket events
 
-Use `/ws?matchId=demo&since=0`. A live ball also carries `score` with three values in order — runs, wickets and legal deliveries. Persisted replay balls can omit this summary. Append `&compact=1` to calculate between checkpoints using the shared scorer. In that mode the full card arrives after replay, at over ends and at innings changes. Local commentary comes from the delivery fields and verified AI updates still arrive separately. The default mode preserves a full card per ball.
+Use `/ws?matchId=demo&since=0`. A live ball includes the original timestamp `ts` and the gateway dispatch time `dispatchedAt` in Unix milliseconds. It also carries `score` with three values in order — runs, wickets and legal deliveries. Persisted replay balls can omit this summary. Append `&compact=1` to calculate between checkpoints using the shared scorer. In that mode the full card arrives after replay, at over ends and at innings changes. Local commentary comes from the delivery fields and verified AI updates still arrive separately. The default mode preserves a full card per ball.
 
 Public events include hello, ball, scoreboard, commentary, chat, poll, leaderboard, reactions, over_start, wicket, innings_summary and ping. A client may send `{"type":"auth","token":"…"}` after opening the socket to receive private prediction_result messages. The token stays out of the URL. The server checks the role from the database for each protected HTTP operation.
 

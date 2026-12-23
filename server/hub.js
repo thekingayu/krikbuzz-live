@@ -183,7 +183,9 @@ export function createHub(server, repo, authenticate, origins) {
   function receive(id, raw, event, batch) {
     const group = channels.get(id)
     let sent = 0
-    const wire = Buffer.from(raw)
+    const wire = Buffer.from(
+      event.type === 'ball' ? JSON.stringify({ ...event, dispatchedAt: Date.now() }) : raw,
+    )
     const skipCompact =
       (event.type === 'commentary' && !event.generated) ||
       (event.type === 'scoreboard' &&

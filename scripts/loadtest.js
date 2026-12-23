@@ -38,6 +38,8 @@ const sockets = [],
   creationTimes = new Map(),
   caughtUp = new Set()
 let ready = 0,
+  maxDispatchMs = 0,
+  maxWireBoundMs = 0,
   first
 const timers = []
 const timeout = setTimeout(
@@ -66,7 +68,12 @@ await new Promise((resolve, reject) => {
         assert.equal(m.seq, last[i] + 1, 'Missing or duplicate ball on client ' + i)
         last[i] = m.seq
         if (first && m.seq >= first && m.seq < first + sample) {
-          const elapsed = Math.ceil(now() + clock.max - m.ts)
+          const received = now() + clock.max
+          const elapsed = Math.ceil(received - m.ts)
+          if (Number.isSafeInteger(m.dispatchedAt)) {
+            maxDispatchMs = Math.max(maxDispatchMs, m.dispatchedAt - m.ts)
+            maxWireBoundMs = Math.max(maxWireBoundMs, Math.ceil(received - m.dispatchedAt))
+          }
           assert.ok(Number.isSafeInteger(elapsed) && elapsed >= 0, 'Invalid delivery timestamp')
           if (!creationTimes.has(m.seq)) creationTimes.set(m.seq, m.ts)
           assert.equal(m.ts, creationTimes.get(m.seq), 'Timestamp differs across clients')
@@ -101,6 +108,8 @@ console.log(
     last: first + sample - 1,
     deliveries: latencies.length,
     underOneSecond: latencies.length - late,
+    maxDispatchMs,
+    maxWireBoundMs,
     clockOffsetBoundsMs: clock,
     p50UpperBoundMs: percentile(0.5),
     p95UpperBoundMs: percentile(0.95),

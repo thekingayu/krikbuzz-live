@@ -6,6 +6,7 @@ import { localSource } from '../shared/offline.js'
 import { delivery, highlights, scoreboard } from './score.js'
 import { fail } from './repository.js'
 import { log } from './config.js'
+import { journalReader } from './journal.js'
 
 // Postgres is authoritative for hosted instances. Only the short-lived notification
 // log is pruned. Every delivery remains replayable by its match sequence.
@@ -61,10 +62,11 @@ export async function postgres(config) {
   const pool = new pg.Pool({
     connectionString: config.database,
     max: 5,
-    idleTimeoutMillis: 25000,
+    idleTimeoutMillis: 10000,
     connectionTimeoutMillis: 10000,
     query_timeout: 6000,
     keepAlive: true,
+    keepAliveInitialDelayMillis: 1000,
     allowExitOnIdle: true,
   })
   pool.on('error', (e) => log('postgres.pool', { code: e.code }))
@@ -451,8 +453,7 @@ export async function postgres(config) {
     receive,
     viewers = () => false,
     stopped = false,
-    enabled = false,
-    active = false
+    enabled = false
   let timer,
     checking,
     serving = false,
@@ -517,29 +518,11 @@ export async function postgres(config) {
       await checking?.catch(() => {})
     },
   }
-  let reading,
-    dirty = false
-  function drain(urgent = false) {
-    if (reading) {
-      if (urgent) dirty = true
-      return reading
-    }
-    reading = (async () => {
-      do {
-        dirty = false
-        const batches = await all(
-          'SELECT id,events FROM kb_events WHERE id>$1 ORDER BY id LIMIT 128',
-          cursor,
-        )
-        if (stopped) return
-        for (const batch of batches) deliver(batch)
-        if (batches.length === 128) dirty = true
-      } while (dirty)
-    })().finally(() => {
-      reading = null
-    })
-    return reading
-  }
+  const drain = journalReader(
+    () => all('SELECT id,events FROM kb_events WHERE id>$1 ORDER BY id LIMIT 128', cursor),
+    deliver,
+    () => stopped,
+  )
   const cleanup = () =>
     all(`DELETE FROM kb_events WHERE ts<now()-interval '2 minutes'`)
       .then(() => all('DELETE FROM kb_challenges WHERE expires<now()'))
@@ -612,16 +595,11 @@ export async function postgres(config) {
       return checking
     }
     repo.touch = check
-    async function loop() {
-      if (stopped || !enabled || !viewers() || active) return
-      active = true
-      try {
-        await Promise.all([check(), drain()])
-      } catch (e) {
-        warn(e)
-      } finally {
-        active = false
-      }
+    function loop() {
+      if (stopped || !enabled || !viewers()) return
+      // A stalled simulator query must not block committed balls from peers.
+      if (!checking) check().catch(warn)
+      drain().catch(warn)
     }
     return {
       schedule() {

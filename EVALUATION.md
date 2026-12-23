@@ -44,13 +44,13 @@ The clean installation, production build, automated suite, accelerated traffic c
 
 | Check | Result |
 | --- | --- |
-| `npm test` | 55 tests passed across eleven files, including the [Vercel preview checks](test/vercel.test.js) |
+| `npm test` | 57 tests passed across twelve files, including the [Vercel preview checks](test/vercel.test.js) |
 | `npm run build` | Production build passed with ten page URLs plus the root document |
 | `npm run test:gemini` | Four real checks passed in one run with Gemini 3.5 Flash-Lite. Commentary 2,398 ms, grounded answer 1,027 ms, accepted chat 1,033 ms, denied chat 663 ms. The blocked message returned 422 and never appeared in storage. Separate runs saw intermittent Google 503 errors and timeouts. In these cases the local response remains available and the real API test reports a failed check. |
-| `npm run loadtest` against the local server | 50 clients × 8 consecutive balls, 400 of 400 received, maximum upper bounds of 12 ms (default) and 10 ms (compact) |
+| `npm run loadtest` against the local server | 50 clients × 8 consecutive balls, 400 of 400 received, maximum upper bounds of 10 ms (default) and 8 ms (compact) |
 | `npm run reconnect` | Ordered replay and live continuation, sequences 4484 through 4488 |
-| `npm run test:traffic` | 50 clients, 11,600 deliveries, two innings and one rollover, maximum latency 49 ms, largest delivery interval 131 ms at accelerated speed |
-| `npm run test:postgres` | Two app instances, 50 sockets and 500 deliveries. Maximum latency 47 ms. Half the clients negotiated compression and half used standard frames. A token issued by one instance survived a restart. Chat, picks and results reached both servers. |
+| `npm run test:traffic` | 50 clients, 12,100 deliveries, two innings and one rollover, maximum latency 22 ms, largest delivery interval 119 ms at accelerated speed |
+| `npm run test:postgres` | Two app instances, 50 sockets and 500 deliveries. Maximum latency 151 ms. Half the clients negotiated compression and half used standard frames. A token issued by one instance survived a restart. Chat, picks and results reached both servers. |
 | `npm run test:redis` | 25 clients per process, 500 of 500 received, maximum 8 ms. All clients saw chat. After stopping the leader, 25 surviving clients received the next sequence within 1,754 ms |
 | Offline browser reload | Test server stopped at 100/5 after 9.1 overs. The saved view reopened. Offline Ask returned 10.91 runs per over and 10 sixes, matching the fixture. |
 | Replay browser check | Selected a saved wicket after changing filters. Playback returned to 16/1 at 2.0 overs and focused the keyboard slider. |
