@@ -219,18 +219,48 @@ export async function postgres(config, channel = 'demo', rootPool, sharedSignals
   }
   const gameRows = async (game, q = all) =>
     (await q('SELECT payload FROM kb_balls WHERE game=$1 ORDER BY seq', game)).map((r) => r.payload)
+  // One committed game per room. Concurrent writers can change the state
+  // between ticks, so validate its row version inside the locked read.
+  let committed
+  async function scoringRows(q, match, through = match.seq, cached = committed) {
+    const prior = cached?.match
+    const rows = prior?.game === match.game && prior.seq <= through ? cached.rows.slice() : []
+    const since = rows.at(-1)?.seq ?? match.startSeq - 1
+    if (since < through) {
+      const missing = await q(
+        'SELECT payload FROM kb_balls WHERE game=$1 AND seq>$2 AND seq<=$3 ORDER BY seq',
+        match.game,
+        since,
+        through,
+      )
+      for (const { payload } of missing) rows.push(payload)
+    }
+    if (rows.length !== through - match.startSeq + 1) throw Error('Incomplete scoring history')
+    return rows
+  }
+  function updateLine(seq, text) {
+    if (!committed) return
+    const index = seq - committed.match.startSeq
+    const row = committed.rows[index]
+    if (row?.seq === seq) committed.rows[index] = { ...row, commentary: text, generated: 1 }
+  }
   // Read the snapshot and journal watermark in one Postgres statement. When a
   // worker wakes after being idle it can skip events already in this snapshot.
   // Never share an unfinished read across a new journal delivery.
   let inFlight
   const connectionHead = () => {
     if (inFlight) return inFlight
+    const cached = committed
     const pending = one(
-      `SELECT snapshot, (SELECT coalesce(max(id),0) FROM kb_events) AS through
+      `SELECT CASE WHEN xmin::text <> $1 THEN snapshot END AS snapshot,
+              (SELECT coalesce(max(id),0) FROM kb_events) AS through
        FROM kb_state WHERE id='demo'`,
-    ).finally(() => {
-      if (inFlight === pending) inFlight = null
-    })
+      cached?.version ?? '',
+    )
+      .then(({ snapshot, through }) => ({ snapshot: snapshot ?? cached.match, through }))
+      .finally(() => {
+        if (inFlight === pending) inFlight = null
+      })
     return (inFlight = pending)
   }
   const snapshot = async () => (await connectionHead()).snapshot
@@ -407,7 +437,14 @@ export async function postgres(config, channel = 'demo', rootPool, sharedSignals
     unsubscribe: (url) => all('DELETE FROM kb_push WHERE endpoint=$1', url),
     subscriptions: async () => (await all('SELECT payload FROM kb_push')).map((r) => r.payload),
     listMatches: async () =>
-      (await all('SELECT snapshot FROM kb_state')).map((row) => row.snapshot),
+      all(`SELECT id, snapshot->'fixture' fixture, snapshot->'game' game, snapshot->'seq' seq,
+                  snapshot->>'status' status, snapshot->'startedAt' "startedAt",
+                  jsonb_build_object('runs',s->'runs','wickets',s->'wickets','overs',s->'overs',
+                    'innings',s->'innings','result',s->'result',
+                    'first',CASE WHEN s->>'first' IS NOT NULL THEN
+                      jsonb_build_object('runs',s#>'{first,runs}','wickets',s#>'{first,wickets}',
+                                         'overs',s#>'{first,overs}') END) scoreboard
+           FROM (SELECT id,snapshot,snapshot->'scoreboard' s FROM kb_state) AS matches`),
     close: () => {
       if (rootPool) return
       gateway.close()
@@ -467,19 +504,23 @@ export async function postgres(config, channel = 'demo', rootPool, sharedSignals
       return m
     })
   }
+  let publishing
   async function advance() {
-    return transaction(async (q) => {
+    const result = await transaction(async (q) => {
+      const cached = committed
       const [row] = await q(
-        "SELECT snapshot FROM kb_state WHERE id='demo' AND due<=$1 AND snapshot->>'status'='live' FOR UPDATE SKIP LOCKED",
+        `SELECT CASE WHEN xmin::text <> $2 THEN snapshot END AS snapshot
+         FROM kb_state WHERE id='demo' AND due<=$1 AND snapshot->>'status'='live' FOR UPDATE SKIP LOCKED`,
         Date.now(),
+        cached?.version ?? '',
       )
       if (!row) return null
-      let m = row.snapshot
+      let m = { ...(row.snapshot ?? cached.match) }
       if (m.resume_at) {
         if (m.innings === 2) m = fresh(channel, m.speed, m.game + 1, m.seq)
         else m.innings = 2
       }
-      const rows = await gameRows(m.game, q)
+      const rows = await scoringRows(q, m)
       const before =
         m.scoreboard.innings === m.innings ? m.scoreboard : scoreboard(rows, m.innings, m.fixture)
       const ball = delivery(m, before),
@@ -497,7 +538,7 @@ export async function postgres(config, channel = 'demo', rootPool, sharedSignals
         resume_at: score.finished ? ball.ts + m.speed : 0,
       }
       const summary = score.finished ? highlights(score) : null
-      if (summary) m.summaries.push({ innings: m.innings, highlights: summary })
+      if (summary) m.summaries = [...m.summaries, { innings: m.innings, highlights: summary }]
       events.push(
         { type: 'ball', ...ball, score: [score.runs, score.wickets, score.legalBalls] },
         { type: 'commentary', seq: ball.seq, text: line },
@@ -539,27 +580,35 @@ export async function postgres(config, channel = 'demo', rootPool, sharedSignals
       // Allocate the journal ID under the same lock as non-ball publications.
       const due = ball.ts + m.speed
       const immediate = events.slice(0, events.findIndex((e) => e.type === 'ball') + 1)
-      const [{ id }] = await q(
+      const storedBall = { ...ball, commentary: line, generated: 0 }
+      const [{ id, version }] = await q(
         `WITH stored AS (
            INSERT INTO kb_balls VALUES ($1,$2,$3)
          ), updated AS (
-           UPDATE kb_state SET snapshot=$4,due=$5 WHERE id='demo'
+           UPDATE kb_state SET snapshot=$4,due=$5 WHERE id='demo' RETURNING xmin::text AS version
          ), locked AS MATERIALIZED (SELECT pg_advisory_xact_lock(70004)),
          published AS (
            INSERT INTO kb_events(events) SELECT $6::jsonb FROM locked RETURNING id
          )
-         SELECT id, pg_notify('kb_live_ball',json_build_object('id',id,'events',$7::json)::text)
-         FROM published`,
+         SELECT id, version, pg_notify('kb_live_ball',json_build_object('id',id,'events',$7::json)::text)
+         FROM published,updated`,
         m.seq,
         m.game,
-        { ...ball, commentary: line, generated: 0 },
+        storedBall,
         m,
         due,
         JSON.stringify(events),
         JSON.stringify(immediate),
       )
-      return { ball, summary, due, batch: { id, events } }
+      rows[rows.length - 1] = storedBall
+      publishing = id
+      return { ball, summary, due, batch: { id, events }, state: { match: m, rows, version } }
     })
+    if (result && (!committed || result.ball.seq >= committed.match.seq)) {
+      committed = result.state
+      inFlight = null
+    }
+    return result
   }
   let cursor = 0,
     receive,
@@ -585,6 +634,8 @@ export async function postgres(config, channel = 'demo', rootPool, sharedSignals
             receive(channel, JSON.stringify(e), e, batch.id)
           }
           early = batch.id
+          // The writer already holds this batch and will send it after COMMIT.
+          if (batch.id === publishing) return
         }
       } catch (e) {
         warn(e)
@@ -596,7 +647,10 @@ export async function postgres(config, channel = 'demo', rootPool, sharedSignals
   function deliver(batch) {
     if (stopped || batch.id <= cursor) return
     inFlight = null
+    if (batch.state && (!committed || batch.state.match.seq > committed.match.seq))
+      committed = batch.state
     for (const e of batch.events) {
+      if (e.type === 'commentary' && e.generated) updateLine(e.seq, e.text)
       if (batch.id === early && (e.type === 'ball' || e.type === 'over_start')) continue
       receive(channel, JSON.stringify(e), e, batch.id)
     }
@@ -631,11 +685,42 @@ export async function postgres(config, channel = 'demo', rootPool, sharedSignals
       await checking?.catch(() => {})
     },
   }
-  const drain = journalReader(
-    () => all('SELECT id,events FROM kb_events WHERE id>$1 ORDER BY id LIMIT 128', cursor),
-    deliver,
-    () => stopped,
-  )
+  // The journal and state row are written in the same transaction. Transfer
+  // the ball and match metadata to peer workers, then rebuild the derived
+  // scoreboard locally. Non-delivery events (including admin resets) pass through.
+  async function readJournal() {
+    const batches = await all(
+      `SELECT id,xmin::text AS version,
+         (SELECT jsonb_agg(CASE WHEN e->>'type'='scoreboard' AND e->>'delivery'='true'
+            THEN e #- '{match,scoreboard}' ELSE e END ORDER BY n)
+          FROM jsonb_array_elements(events) WITH ORDINALITY AS items(e,n)) AS events
+       FROM kb_events WHERE id>$1 ORDER BY id LIMIT 128`,
+      cursor,
+    )
+    let cached = committed
+    for (const batch of batches) {
+      if (batch.id <= cursor) continue
+      const card = batch.events.find((e) => e.type === 'scoreboard' && e.delivery)
+      if (!card) continue
+      // A delayed journal read can include our own just-committed delivery.
+      if (committed?.version === batch.version && committed.match.seq === card.match.seq) {
+        card.match = committed.match
+        cached = committed
+        continue
+      }
+      const match = card.match
+      const { type, score, ...ball } = batch.events.find((e) => e.type === 'ball')
+      const line = batch.events.find((e) => e.type === 'commentary')
+      const rows = await scoringRows(all, match, match.seq - 1, cached)
+      rows.push(ball)
+      match.scoreboard = scoreboard(rows, match.innings, match.fixture)
+      rows[rows.length - 1] = { ...ball, commentary: line.text, generated: 0 }
+      cached = { match, rows, version: batch.version }
+      batch.state = cached
+    }
+    return batches
+  }
+  const drain = journalReader(readJournal, deliver, () => stopped)
   const cleanup = () =>
     all(`DELETE FROM kb_events WHERE ts<now()-interval '2 minutes'`)
       .then(() => all('DELETE FROM kb_challenges WHERE expires<now()'))
@@ -686,6 +771,7 @@ export async function postgres(config, channel = 'demo', rootPool, sharedSignals
             { commentary: text, generated: 1 },
             ball.seq,
           )
+          updateLine(ball.seq, text)
           await bus.publish(channel, { type: 'commentary', seq: ball.seq, text, generated: true })
         })
         if (summary)
@@ -707,15 +793,21 @@ export async function postgres(config, channel = 'demo', rootPool, sharedSignals
             })
           })
       })().finally(() => {
+        publishing = null
         checking = null
       })
       return checking
     }
     repo.touch = check
+    let nextPoll = 0
     function loop() {
       if (stopped || !enabled || !viewers()) return
       // A stalled simulator query must not block committed balls from peers.
       if (!checking) check().catch(warn)
+      // A healthy LISTEN session wakes us on each ball. Keep a short safety
+      // poll for missed notifications and other events, with fast polling on loss.
+      if (gateway.listening() && Date.now() < nextPoll) return
+      nextPoll = Date.now() + 550
       drain().catch(warn)
     }
     return {
