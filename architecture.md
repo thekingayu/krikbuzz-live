@@ -2,32 +2,97 @@
 
 [Home](README.md) · [Judging guide](EVALUATION.md) · [HTTP and WebSocket reference](docs/reference.md#http-and-websocket-contract) · [Deployment](docs/reference.md#test-and-deploy)
 
-A fan can miss several deliveries, switch pages and still resume the same chase. The key is a **durable sequence per match**. Postgres in production or SQLite locally records the order, WebSockets carry the live events, and the browser remembers the last delivery it applied.
+A fan can miss several deliveries, switch pages and still resume the same chase. Every competition has a **durable sequence** that continues across games. Postgres in production or SQLite locally records the order, WebSockets carry the live events, and the browser remembers the last delivery it applied.
 
-[System](#system-map) · [Scoring](#one-delivery) · [Replay](#reconnect-and-replay) · [Storage](#data-model) · [Predictions](#predictions) · [AI](#ask-the-match) · [Redis](#two-processes-with-redis) · [Scale](#at-100000-fans)
+[Production](#hosted-deployment) · [Transfer](#reducing-database-transfer) · [Migration](#database-migration) · [Local setup](#system-map) · [Scoring](#one-delivery) · [Replay](#reconnect-and-replay) · [Storage](#data-model) · [Predictions](#predictions) · [AI](#ask-the-match) · [Redis](#two-processes-with-redis) · [Scale](#at-100000-fans)
 
 ## Hosted deployment
 
-[The deployed match](https://krikbuzz-live-delta.vercel.app/live) uses [a Postgres repository](server/postgres.js). Each Vercel instance handles HTTP and WebSocket traffic. All instances use the same account records, signing keys, predictions, chat, scores and replay history.
+[Krikbuzz Live](https://krikbuzz-live-delta.vercel.app/live) runs on Vercel Hobby with a shared Neon Free database. Every instance serves HTTP and WebSockets. All six competitions share the same fan accounts and signing keys. Each competition has its own delivery sequence, chat, predictions and replay history.
 
 ```mermaid
 flowchart TB
-    Fans[Phones and browsers] --> A[Vercel instance A]
-    Fans --> B[Vercel instance B]
-    A <--> DB[(Neon Postgres)]
-    B <--> DB
-    DB --> Journal[Committed events]
-    Journal --> A
-    Journal --> B
+    Fans["Phones and browsers"]
+    subgraph Gateway["Vercel gateway · one per active instance"]
+        API["API and match simulator"]
+        Room["Room cache and socket hub"]
+        Listener["One listener for six competitions"]
+        API -->|After commit| Room
+        Listener -->|Ordered events| Room
+    end
+    Fans <-->|HTTPS| API
+    Fans <-->|WebSockets| Room
+    API <-->|Pooled queries and writes| DB[("Active Neon Postgres")]
+    DB -->|Direct LISTEN connection| Listener
+    DB -->|Journal and replay reads| Room
+    classDef store fill:#1b391e,stroke:#95d448,color:#ffffff
+    classDef service fill:#172c46,stroke:#68b6ff,color:#ffffff
+    class DB store
+    class API,Room,Listener service
 ```
 
-Each active gateway can listen on a dedicated Neon session. The writer calls [Postgres NOTIFY](https://www.postgresql.org/docs/current/sql-notify.html) in the same transaction that stores the ball. Only the public over marker, ball and journal ID enter the notification. A gateway that gets the next ID immediately forwards those events and skips their copies during the ordered journal read. Lost subscriptions, gaps and additional events use the persistent journal. The session closes after the last viewer leaves.
+### Database selection
 
-A transaction claims the due match row with `FOR UPDATE SKIP LOCKED`. Only the winner advances the sequence, settles due predictions and records the new state and events. One SQL statement stores the ball, snapshot and journal entry. Once the transaction commits, the writer can dispatch that entry directly if its ID follows the last consumed entry. Any gap falls back to an ordered journal read. Publication runs independently of the simulator. At most two journal reads may run together. If one is still pending after 180 ms, the next check may use a second pooled connection. Both reads share a cursor that drops any late duplicate. A wake-up during a read triggers a follow-up check. Each gateway checks the short-lived event log every 150 ms while it has viewers. Optional Redis notifications can wake that check sooner. Gateways share one read across simultaneous socket opens. The two-minute journal is separate from the persistent ball history used for replay.
+[The Vercel entry point](server/vercel.js) picks the first configured query URL in the table, reading each row from left to right. It selects the listener from that same row. Connection strings stay in Vercel’s server-side environment.
+
+| Priority | Queries and writes | Optional direct listener |
+| --- | --- | --- |
+| 1 · Current production | `LIVE_DATABASE_URL` or `LIVE_POSTGRES_URL` | `LIVE_DATABASE_URL_UNPOOLED` or `LIVE_POSTGRES_URL_NON_POOLING` |
+| 2 · Standard deployment | `DATABASE_URL` or `POSTGRES_URL` | `DATABASE_URL_UNPOOLED` or `POSTGRES_URL_NON_POOLING` |
+
+Production requires a query URL. Without a direct listener, gateways poll the selected database’s journal. A failed query keeps the same database selected. Switching databases requires a deliberate migration and redeployment.
+
+### Commit and notification order
+
+1. **Claim the next ball.** The [Postgres repository](server/postgres.js) locks the due competition row with `FOR UPDATE SKIP LOCKED`. The winning worker advances the sequence and settles any predictions in the same transaction as the ball, snapshot and journal entry.
+2. **Notify gateways.** The writer calls [Postgres NOTIFY](https://www.postgresql.org/docs/current/sql-notify.html) inside that transaction. On commit, listeners receive the journal ID, public ball and any over-start marker. A gateway can forward a contiguous notification immediately and skip its duplicate during journal replay.
+3. **Recover gaps.** The [journal reader](server/journal.js) retrieves committed batches in order. After 180 ms a stalled read can overlap one more read. A shared cursor discards duplicates. The journal retains about two minutes of events. Returning fans replay from the permanent delivery tables.
+
+### Reducing database transfer
+
+The original simulator fetched all previous deliveries in the current game on every tick. At ball 120, that meant downloading 119 earlier rows again. The [transfer fix](https://github.com/thekingayu/krikbuzz-live/commit/dc9f178) changed four reads.
+
+| Path | What crosses the database connection |
+| --- | --- |
+| Scoring | Each worker keeps the current game’s committed rows per room. It requests only the missing sequence range, checks the row count and starts a fresh list when the game changes. |
+| Snapshot | Postgres compares the row version (`xmin`) with the cached version. A match lets the worker reuse its snapshot. The locked database row still decides who can write. |
+| Peer delivery | The journal query omits the derived scorecard from delivery events. Peers rebuild it from match metadata and recorded balls using the [same scoring function](shared/scoreboard.js). Admin resets retain their full snapshot. |
+| Match directory | The query selects fixture details and score summaries for the six match cards. Full batting and bowling figures load with the selected match. |
+
+With viewers present, the simulator checks its schedule every 150 ms. A connected listener wakes the gateway on each ball and spaces routine journal polls at least 550 ms apart. Without the listener the journal check runs on each tick. Optional Redis signals can also trigger a read.
+
+**Local measurement · 300 simulated deliveries per run**
+
+| Workers | Bytes received before | Bytes received after | Reduction |
+| --- | ---: | ---: | ---: |
+| One | 16,554,920 | 240,541 | **98.5%** |
+| Two | 21,286,075 | 890,238 | **95.8%** |
+
+An accelerated local test used the same seeded deliveries before and after the change. It counted incoming PostgreSQL socket bytes across workers after startup. Both workers received all 300 sequences in order and produced matching scorecards. The figures describe this workload. Actual monthly usage also includes connection setup, archive queries, fan traffic and replay.
+
+### Database migration
+
+On **27 December 2026**, the original project reached its monthly public transfer allowance. The [production switch](https://github.com/thekingayu/krikbuzz-live/commit/c6b698e) moved both queries and notifications to a second project in the same account and region. Neon Free provides [5 GB of monthly public transfer per project](https://neon.com/docs/introduction/plans). Exhausting the active project’s quota can suspend database access until the next billing period.
+
+| Verification | Observed result |
+| --- | --- |
+| Initial copy | A consistent snapshot contained **52,626 rows across 31 tables**, including **52,254 deliveries**. Row counts and checksums matched. The new gateway started with a fresh transient journal. |
+| Fan records | **92 of 92** original account, chat and prediction records matched after the switch. An existing fan signed in and read chat, predictions and the leaderboard. |
+| Live replay | The first T20I connection timed out. It passed on retry, then all six streams passed together. Each replay crossed the migration boundary and continued with new balls. |
+| Overlapping sessions | Old sockets generated **140 T20I deliveries and one BBL delivery** after the snapshot. Some sequence numbers were already in use on the new streams. The migration saved these 141 deliveries, their match state and associated game records in `kb_continuity_archive` for recovery, outside the public feed. |
+
+> [!IMPORTANT]
+> The original project is a point-in-time recovery source. New writes go only to the active project. Before any return to the original database, reconcile new records and compare each competition’s sequence, then move both connection URLs together. Switching back by removing the `LIVE_` variables alone would expose stale data.
+
+To check a deployment, open [the match directory](https://krikbuzz-live-delta.vercel.app/api/matches), note the `seq` for `demo` and connect to `/ws?matchId=demo&since=<seq>`. Confirm that new sequence numbers match `/api/matches/demo/balls?since=<seq>`. The health endpoint alone reports process availability.
+
+### Authentication
 
 Fan passwords are salted with bcrypt in a worker thread. The browser requests a public key and a one-time challenge, then encrypts the password with Web Crypto RSA-OAEP before sending it over HTTPS. The server binds the encrypted value to the email, challenge and action. A challenge expires in 90 seconds and can be consumed only once. The original JSON API remains available for contract clients. Never log request bodies or reuse the demo credentials.
 
 ## System map
+
+The local server runs the same cricket rules and browser protocol with SQLite. The [hosted deployment](#hosted-deployment) uses Postgres for persistence, writer coordination and event delivery.
 
 ```mermaid
 flowchart TB
@@ -74,7 +139,7 @@ For local development a single Node process is enough to run the demo. [Express]
 ## One delivery
 
 1. **Schedule.** The simulator checks leadership, pause state and the next deadline. The default interval is 2,500 ms. An administrator can set 100–3,000 ms.
-2. **Score.** An immediate SQLite transaction reads the current game, reconstructs the innings, generates a delivery and assigns `seq = previous + 1`. It stores the ball, advances the match cursor and writes an immediate commentary line.
+2. **Score.** The writer reconstructs the innings from committed deliveries, generates the next ball and assigns `seq = previous + 1`. Postgres protects this step with a row lock. SQLite uses an immediate transaction. The writer stores the ball, advances the match cursor and saves an immediate commentary line.
 3. **Settle.** If the over closes, the same transaction awards points. If the innings ends, it records three highlights and schedules the transition. A failed transaction rolls back its changes.
 4. **Publish.** After commit, the simulator emits the ball, local commentary and scoreboard. Other events include the start of an over, a wicket, prediction results, leaderboard and innings summary when applicable.
 5. **Enrich.** Optional commentary jobs and wicket notifications run separately. A validated rewrite updates the same sequence. It cannot add a delivery or change the score.
@@ -100,7 +165,7 @@ Suppose a phone applied ball **812**, lost signal and reconnected when the datab
 sequenceDiagram
     participant Fan as Returning fan
     participant Hub as Socket hub
-    participant DB as SQLite
+    participant DB as Delivery store
     participant Live as Live channel
     Fan->>Hub: Connect with matchId=demo and since=812
     Hub->>Hub: Join match and buffer live events
@@ -145,7 +210,7 @@ The browser stores the cursor and retries with exponential backoff and jitter. A
 
 ## Data model
 
-The [schema](server/schema.sql) uses `match_id` for a competition stream and `game` for one contest within it. The pair identifies the scorecard. The [fixture generator](shared/fixtures.js) schedules every pairing once per season and reverses batting order the following season. The first side bats first. The original `demo` keeps Mumbai batting first. Each game captures its teams, XIs, venue, round and season. SQLite saves that snapshot in `fixtures`. Postgres saves it with the current state and then the archived game. Analytics and replay use the stored XI.
+A competition ID and game number identify a scorecard. The [local SQLite schema](server/schema.sql) stores both as columns. Postgres uses competition-specific tables for deliveries and archived games. The [fixture generator](shared/fixtures.js) schedules every pairing once per season and reverses batting order the following season. The original `demo` keeps Mumbai batting first. Each game captures its teams, XIs, venue, round and season. SQLite saves that snapshot in `fixtures`. Postgres saves it with the current state and then the archived game. Analytics and replay use the stored XI.
 
 ### How competitions stay separate
 
@@ -167,6 +232,20 @@ erDiagram
     USERS ||--o{ PREDICTIONS : makes
     USERS ||--o{ CHAT_MESSAGES : posts
 ```
+
+### Production tables
+
+The [Postgres schema](server/postgres.js) uses the names below for Classic. Other competitions add their own prefix to the delivery, game, event, pick and chat tables. For example, IPL uses `kb_ipl_balls` and World Cup uses `kb_world_cup_balls`.
+
+| Table | Stored data |
+| --- | --- |
+| `kb_state` | One row per competition with the next deadline and a snapshot containing the fixture, current score, sequence and summaries. |
+| `kb_balls`, `kb_games` | Permanent deliveries keyed by sequence, commentary in each delivery payload, and archived fixtures and results keyed by game. |
+| `kb_events` | Short-lived batches for ordered delivery across workers. |
+| `kb_picks`, `kb_chat` | Picks unique to a fan, game, innings and over, plus accepted chat messages. |
+| `kb_users`, `kb_settings`, `kb_challenges`, `kb_budget`, `kb_moderation`, `kb_push` | Shared accounts, signing material, login challenges, usage limits, moderation records and notification subscriptions. |
+
+### Local SQLite tables
 
 | Table | Integrity or purpose |
 | --- | --- |
@@ -242,9 +321,9 @@ These application limits help conserve quota. The provider controls actual avail
 
 The hosted database runs each chat rate check and each Gemini budget reservation as a single statement. A suspended worker cannot hold the quota lock between requests. If the budget check fails or takes more than 500 ms, the app skips the model call. Local moderation and recorded match facts remain available. Postgres commits an accepted message and its ordered event in the same statement, then the gateway broadcasts it. A delayed simulator tick cannot hold up a chat request.
 
-- **Accounts.** Signup creates a fan. The server hashes passwords with bcrypt. The [auth middleware](server/auth.js) verifies a seven-day HS256 bearer token and looks up the user in SQLite. Only an administrator can access the dashboard data or change the simulator.
+- **Accounts.** Signup creates a fan. The server hashes passwords with bcrypt. The [auth middleware](server/auth.js) verifies a seven-day HS256 bearer token and looks up the user in the active database. Only an administrator can access the dashboard data or change the simulator.
 - **Private results.** Public match sockets can send an `auth` message after opening. The hub checks the token and sends `prediction_result` only to sockets associated with that user. The token stays out of the URL.
-- **Posting.** A signed-in fan may submit five messages of up to 400 characters in a rolling ten seconds. SQLite records attempts before moderation. Throttling returns **429** with `Retry-After`. A block returns **422** and records a reason without storing the blocked body. An accepted message is saved before publication.
+- **Posting.** A signed-in fan may submit five messages of up to 400 characters in a rolling ten seconds. The database records attempts before moderation. Throttling returns **429** with `Retry-After`. A block returns **422** and records a reason without storing the blocked body. An accepted message is saved before publication.
 
 ## Offline use and wicket alerts
 
@@ -289,13 +368,13 @@ Redis pub/sub is transient. If publication fails, SQLite retains committed rows.
 
 ## At 100,000 fans
 
-The local checks exercised **50 concurrent clients**. The next steps below are a capacity plan. A sustained 100,000-client run remains unverified.
+The single-stream benchmark exercises **50 concurrent clients**. The [six-stream benchmark](scripts/leagues-load.js) uses **300 connections** across six competitions. Sustained traffic from 100,000 fans remains untested.
 
 | Likely pressure point | What to measure | Next change |
 | --- | --- | --- |
 | Fan-out on one event loop | Open file descriptors, heap, event-loop delay and outbound bandwidth | Split sockets across gateways behind a load balancer. Serialize each update once and combine nonessential events. |
-| A reconnect surge after network loss | Replay query rate, backlog size, time to catch up | Keep a recent per-match ring buffer on gateways and coalesce identical history reads. Retain jittered retries and durable replay. |
-| SQLite write contention and long history | Transaction time, lock waits, checkpoint duration and disk growth | Move the repository to shared Postgres with per-match sequencing, transactional publication and partitioned history. |
+| A reconnect surge after network loss | Replay query rate, backlog size, time to catch up | Extend the existing sharing of in-flight reads with a bounded cache of recent replay ranges. Retain jittered retries and durable replay. |
+| Postgres load and transfer | Bytes returned per delivery, replay volume, pool wait time and transaction duration | Partition long histories, batch archive reads and measure how much traffic each additional gateway adds. |
 | Shared chat and question traffic | Rejection rates, queue depth, model latency and budget exhaustion | Share process-local request limits across gateways. Isolate moderation workers and keep bounded per-match generation budgets. |
 | End-to-end latency | Client receipt percentiles, missing sequences and delivery gaps during failover | Test across networks with synchronized clocks and controlled reconnect waves. Track client receipt separately from dispatch. |
 

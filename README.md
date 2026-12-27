@@ -4,7 +4,7 @@
 
 Follow a T20 chase ball by ball, call the next over and ask who turned the game. If your connection drops, open the saved scorecard and catch up on every delivery when you return.
 
-[**Run locally**](#run-locally) · [**Four-minute demo**](EVALUATION.md#a-four-minute-demo) · [**Architecture**](architecture.md) · [**API & WebSocket reference**](docs/reference.md#http-and-websocket-contract) · [**Test results**](EVALUATION.md#measured-locally)
+[**Run locally**](#run-locally) · [**Four-minute demo**](EVALUATION.md#a-four-minute-demo) · [**Architecture**](architecture.md) · [**Production storage**](#production-storage) · [**API & WebSocket reference**](docs/reference.md#http-and-websocket-contract) · [**Test results**](EVALUATION.md#measured-locally)
 
 ![The Matches page showing six simulations with their scores, venues, playing XIs and links to the match centre](docs/competitions.png)
 
@@ -18,7 +18,7 @@ The five new simulations cover **173 pairings** across 10 national teams, 10 IPL
 
 The active simulation delivers a ball every **2.5 seconds** by default. Hosted streams can sleep without viewers and resume from stored state. [Classic](https://krikbuzz-live-delta.vercel.app/live?match=demo) preserves the original `demo` contract and fictional Mumbai Mavericks vs Delhi Dynamos. The [sample match centre](docs/match-centre.png) and chase analysis use [224 recorded deliveries from Classic game 17](docs/match-17.csv).
 
-### 27 December 2026 follow-up
+### Six-stream benchmark · 27 December 2026
 
 [Release before this follow-up](https://github.com/thekingayu/krikbuzz-live/tree/548991a22acf7ca894939fbacaa42558c30581e5) · [Concurrent benchmark](scripts/leagues-load.js) · [Listener tests](test/signals.test.js)
 
@@ -96,9 +96,9 @@ When game 19 was live, asking **“Who is the highest scorer from previous to pr
 flowchart LR
   App["React web app / PWA"] <-->|HTTPS| API["Express API"]
   App <-->|WebSocket| Hub["Match hub"]
-  Sim["T20 simulator"] -->|Commit ball + score + events| DB[("Neon Postgres")]
+  Sim["T20 simulator"] -->|Commit ball + score + events| DB[("Neon Postgres · LIVE")]
   API <--> DB
-  DB -->|Ordered journal| Hub
+  DB -->|Notify and recover gaps| Hub
   Sim -->|After commit| Hub
   API <-->|Questions and moderation| AI["Gemini"]
   Sim -->|Background commentary| AI
@@ -106,11 +106,23 @@ flowchart LR
   App --- Cache["Offline scorecard"]
 ```
 
-Production uses shared Postgres and Vercel. The local server defaults to SQLite WAL. Active gateways can subscribe to committed balls over a direct Neon connection. The journal recovers missed events. Redis is optional. Every browser checks the running score against the server’s totals. Full scorecards arrive at over boundaries and after replay. The heart next to **Made with love by Ayush** respects reduced-motion preferences.
+Vercel serves the API and WebSockets. Each gateway shares one direct Postgres listener across all active competitions. A short event journal lets gateways catch up, and the permanent ball history lets a returning fan replay missed deliveries. The browser checks its score against the server’s totals and receives full scorecards at over boundaries and after replay. Local development uses SQLite in WAL mode. Redis is optional.
 
 The server stores each delivery, commentary line and any points due in a single transaction. The live score goes out as soon as that transaction commits. Optional model updates follow separately.
 
 **[Read architecture.md](architecture.md)** for the system diagram, a reconnect sequence, the data model, prediction locking, AI checks and the two-process Redis setup.
+
+### Production storage
+
+On **27 December 2026**, after the original Neon project reached its monthly transfer allowance, production moved to a second Neon Free project under the same account. The [live URL](https://krikbuzz-live-delta.vercel.app/live) and existing fan logins stayed the same. Vercel runs on Hobby. Each Neon Free project has a [5 GB monthly public transfer allowance](https://neon.com/docs/introduction/plans).
+
+| Check | Result |
+| --- | --- |
+| Data migration | Verified **52,254 deliveries** across six competitions and **92 of 92** original account, chat and prediction records. |
+| Live verification | All six streams replayed earlier balls and delivered new ones together on the repeat check. An existing fan signed in and retrieved chat, predictions and the leaderboard. |
+| Local transfer test | Across 300 simulated balls, Postgres sent **98.5% fewer bytes** with one worker and **95.8% fewer** with two. Monthly usage also depends on traffic, replay and other queries. |
+
+The original database is a recovery copy. The active project handles all new writes. [See the transfer measurements](architecture.md#reducing-database-transfer) and [how 141 overlapping deliveries were preserved](architecture.md#database-migration).
 
 ## Configuration
 
@@ -118,11 +130,12 @@ For overrides, copy [`.env.example`](.env.example) to a private `.env` beside `p
 
 | Variables | Defaults and use |
 | --- | --- |
-| `DATABASE_URL` · `DATABASE_URL_UNPOOLED` | Pooled Postgres queries and an optional direct listener for committed deliveries. Keep both server-side. |
+| `LIVE_DATABASE_URL` · `LIVE_DATABASE_URL_UNPOOLED` | Current Vercel production binding. The pooled URL handles queries and the direct URL receives live notifications. Keep both server-side. |
+| `DATABASE_URL` · `DATABASE_URL_UNPOOLED` | Standard Vercel binding for deployments without a `LIVE_` query URL. The server selects one database at startup. [Connection precedence and recovery](architecture.md#database-selection) |
 | `PORT` · `DB_PATH` · `BALL_INTERVAL_MS` | Port 3000, SQLite at `./data/krikbuzz.db`, one ball every 2500 ms |
 | `ADMIN_EMAIL` · `ADMIN_PASSWORD` · `JWT_SECRET` | Local demo account and an automatically generated signing secret |
 | `GEMINI_API_KEY` · `GEMINI_MODEL` | Optional server-side Gemini calls. The configured model defaults to `gemini-3.5-flash-lite`. |
-| `REDIS_URL` · `REDIS_PREFIX` | Optional cross-process events and a shared simulator lease |
+| `REDIS_URL` · `REDIS_PREFIX` | Optional wake-ups on Vercel. The local two-process setup also uses Redis for simulator leadership. |
 | `VAPID_PUBLIC_KEY` · `VAPID_PRIVATE_KEY` | Web Push keys generated on first use unless supplied together |
 
 ### Enable Gemini
@@ -182,7 +195,7 @@ Run these from the repository root. The latency results below are from local run
 
 **How do you keep the AI from inventing stats?** Application code calculates a fact from the selected game. The model can rephrase it within strict checks on quantities, player order and meaning. A failed check returns the computed fact. Unsupported questions receive a refusal. [Follow the answer checks](architecture.md#ask-the-match).
 
-**What breaks first at 100,000 fans?** A single gateway must visit every socket. Outbound bandwidth, event-loop delay, file descriptors and reconnect reads are the first things to measure. SQLite also serializes writes. [See the scaling plan](architecture.md#at-100000-fans).
+**What breaks first at 100,000 fans?** A single gateway must visit every socket. Measure outbound bandwidth, event-loop delay and file descriptors on each gateway. During a reconnect surge, track Postgres pool wait time and bytes returned by replay queries. [See the scaling plan](architecture.md#at-100000-fans).
 
 ## Contributors
 
