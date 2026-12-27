@@ -70,7 +70,7 @@ For optional voice input, `POST /api/matches/demo/voice` accepts raw `audio/wav`
 
 `GET /api/matches/demo?include=balls&since=45` returns the current scoreboard and only current-game deliveries newer than 45 through that snapshot. Use the separate balls route for replay across games.
 
-Routes return JSON. Send `Authorization: Bearer <token>` for user actions. Login and signup return a token and the public user fields. Errors use `{"error":"message"}`. Blocked chat adds a reason. Rate limits return Retry-After in seconds. Replace `:id` with `demo`.
+Routes return JSON. Send `Authorization: Bearer <token>` for user actions. Login and signup return a token and the public user fields. Errors use `{"error":"message"}`. Blocked chat adds a reason. Rate limits return Retry-After in seconds. Replace `:id` with `demo`, `world-cup`, `ipl`, `bbl`, `t20i` or `asia-cup`. Use the same ID for the WebSocket and set `MATCH_ID` to exercise another competition with the load test. [Matches](http://localhost:3000/matches) shows current and upcoming fixtures. A direct link such as `/analytics?match=ipl&game=1` selects a particular game.
 
 | Method | Route | Body or result |
 | --- | --- | --- |
@@ -80,6 +80,8 @@ Routes return JSON. Send `Authorization: Bearer <token>` for user actions. Login
 | POST | /api/auth/login | email, password |
 | GET | /api/auth/me | Signed-in user |
 | GET | /api/matches, /api/matches/:id | Summary list or match with scoreboard |
+| GET | /api/archive?competition=ipl&season=1&status=completed | Up to 12 games ordered by finish time. Omit status for all or choose partial. A season needs a competition. Continue using the last row’s endedAt as before and id as afterId. |
+| GET | /api/matches/:id/standings?season=1 | Season, current season and team table ordered by points. Defaults to the current season. |
 | GET | /api/matches/:id/balls?since=0 | Up to 5,000 ascending balls and hasMore. Advance since to the last returned seq |
 | GET | /api/matches/:id/games?before=20 | Up to 12 earlier games in descending order, excluding the cursor. Omit before to start at the latest archive |
 | GET | /api/matches/:id/games/:game | Ordered deliveries, scorecard and summaries for a recorded game |

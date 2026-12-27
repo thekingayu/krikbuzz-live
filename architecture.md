@@ -61,7 +61,7 @@ flowchart TB
     class AI,Push optional
 ```
 
-For local development a single Node process is enough to run the demo. [Express](server/app.js) serves the Vite build, handles HTTP and attaches the socket hub to the same listener. Ten page URLs share the React session during normal navigation. [Route definitions](shared/pages.js), [build entries](vite.config.js) and [client state](client/live.js) keep direct loads and internal navigation consistent.
+For local development a single Node process is enough to run the demo. [Express](server/app.js) serves the Vite build, handles HTTP and attaches the socket hub to the same listener. Eleven page URLs share the React session during normal navigation. [Route definitions](shared/pages.js), [build entries](vite.config.js) and [client state](client/live.js) keep direct loads and internal navigation consistent.
 
 | Boundary | Responsible code | Contract |
 | --- | --- | --- |
@@ -145,7 +145,15 @@ The browser stores the cursor and retries with exponential backoff and jitter. A
 
 ## Data model
 
-The [schema](server/schema.sql) uses `match_id` for the long-lived stream and `game` for one contest within that stream. Mumbai and Delhi use innings 1 and 2. The scoreboard is reconstructed from ordered rows, so the feed, replay and analytics can share the same deliveries.
+The [schema](server/schema.sql) uses `match_id` for a competition stream and `game` for one contest within it. The pair identifies the scorecard. The [fixture generator](shared/fixtures.js) schedules every pairing once per season and reverses batting order the following season. The first side bats first. The original `demo` keeps Mumbai batting first. Each game captures its teams, XIs, venue, round and season. SQLite saves that snapshot in `fixtures`. Postgres saves it with the current state and then the archived game. Analytics and replay use the stored XI.
+
+### How competitions stay separate
+
+The [room registry](server/app.js) opens a simulator and an event bus on first use of each allowed competition ID. [Postgres](server/postgres.js) shares a connection pool and accounts, signing keys, anti-abuse limits and model budgets. Each competition has its own state row, event journal, notification topic and tables for deliveries, picks, games and chat. Only predefined identifiers select a namespace. The original Classic tables and sequences stay in place. On Vercel a stream can sleep between visits. Active viewers drive simulation and a due-row lock elects the writer for each delivery.
+
+The [socket hub](server/hub.js) subscribes to the selected competition. Sequence numbers increase across games within that competition. Browsers keep a separate score, sequence, bookmarks and recent archive for each stream. Switching competitions reopens the socket with that stream’s own cursor. Wicket push follows the last competition enabled on the device.
+
+History merges the most recent records by finish timestamp and competition ID. Season and completion filters run before pagination. [Standings](shared/archive.js) count completed games in a single season. [League tests](test/fixtures.test.js) exercise concurrent rooms, replay, rotation and questions about historical players.
 
 ```mermaid
 erDiagram

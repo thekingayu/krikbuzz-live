@@ -42,12 +42,17 @@ export function createNotifications(repo, vapid, contact) {
       const payload = JSON.stringify({
         text: b.dismissed + ' is out! Wicket for ' + b.bowler + '.',
         seq: b.seq,
+        matchId: b.match_id,
       })
       const ts = Date.now()
       Promise.resolve(repo.subscriptions())
         .then((subscriptions) => {
           if (stopped) return
-          batches.push({ payload, ts, subscriptions })
+          batches.push({
+            payload,
+            ts,
+            subscriptions: subscriptions.filter((s) => (s.matchId || 'demo') === b.match_id),
+          })
           schedule()
         })
         .catch(() => {})

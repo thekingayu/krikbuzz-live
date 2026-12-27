@@ -15,7 +15,9 @@ import {
   Radio,
   ChartColumn,
 } from 'lucide-react'
-import { teams, template, overLabel } from '../shared/cricket'
+import { FixtureContext } from './common'
+import { matchInfo } from '../shared/fixtures'
+import { template, overLabel } from '../shared/cricket'
 import { makeFrames, duel, callout } from '../shared/insights'
 import { Chip, Player, Modal, Team, Resource } from './common'
 import { useResource, path, read, save } from './live'
@@ -86,13 +88,17 @@ export function AudioOptions({ audio, close }) {
     [error, setError] = useState('')
   function select(mode) {
     if (!audio.start(mode, lang))
-      return setError('Speech playback is unavailable in this browser. The text feed is still live.')
+      return setError(
+        'Speech playback is unavailable in this browser. The text feed is still live.',
+      )
     close()
   }
   return (
     <Modal title="Listen live" close={close}>
       <div className="toolbody">
-        <p className="muted">Hear the action while this tab is open. Choose when to hear an update.</p>
+        <p className="muted">
+          Hear the action while this tab is open. Choose when to hear an update.
+        </p>
         <div className="segments my-3">
           {['en-IN', 'hi-IN'].map((x) => (
             <button key={x} aria-pressed={lang === x} onClick={() => setLang(x)}>
@@ -254,7 +260,9 @@ function Playback({ frames, initial, bookmarks, update }) {
                 aria-pressed={marked}
                 onClick={() =>
                   update(
-                    marked ? bookmarks.filter((x) => x.seq !== b.seq) : [b, ...bookmarks].slice(0, 100),
+                    marked
+                      ? bookmarks.filter((x) => x.seq !== b.seq)
+                      : [b, ...bookmarks].slice(0, 100),
                   )
                 }
               >
@@ -326,7 +334,12 @@ function Playback({ frames, initial, bookmarks, update }) {
   )
 }
 export function Replay({ m, balls, close }) {
-  const [current] = useState(() => ({ game: m.game, balls, summaries: m.summaries }))
+  const [current] = useState(() => ({
+    fixture: matchInfo(m),
+    game: m.game,
+    balls,
+    summaries: m.summaries,
+  }))
   const [id, setId] = useState(current.game)
   const archive = useResource(path + '/games')
   const previous = useResource(id === current.game ? null : path + '/games/' + id)
@@ -334,7 +347,7 @@ export function Replay({ m, balls, close }) {
   const [initial, setInitial] = useState(null)
   const [jump, setJump] = useState(0)
   const record = id === current.game ? current : previous.data?.game === id ? previous.data : null
-  const frames = useMemo(() => makeFrames(record?.balls || []), [record])
+  const frames = useMemo(() => makeFrames(record?.balls || [], record?.fixture), [record])
   const change = (id) => {
     setId(id)
     setInitial(null)
@@ -347,7 +360,11 @@ export function Replay({ m, balls, close }) {
     <Modal wide title="Match replay" close={close}>
       <div className="toolbody">
         <div className="replay-top">
-          <select value={id} aria-label="Replay match" onChange={(e) => change(Number(e.target.value))}>
+          <select
+            value={id}
+            aria-label="Replay match"
+            onChange={(e) => change(Number(e.target.value))}
+          >
             <option value={current.game}>Match {current.game} · Current</option>
             {id !== current.game && !archive.data?.some((g) => g.game === id) && (
               <option value={id}>Match {id} · Saved</option>
@@ -356,7 +373,10 @@ export function Replay({ m, balls, close }) {
               ?.filter((x) => x.game !== current.game)
               .map((x) => (
                 <option key={x.game} value={x.game}>
-                  Match {x.game} · {x.mumbai} / {x.innings === 2 ? x.delhi : '—'}
+                  Match {x.game} ·{' '}
+                  {matchInfo(x)
+                    .sides.map((t) => t.code)
+                    .join(' v ')}
                 </option>
               ))}
           </select>
@@ -372,13 +392,15 @@ export function Replay({ m, balls, close }) {
           </button>
         )}
         {record ? (
-          <Playback
-            key={id + '-' + jump}
-            frames={frames}
-            initial={initial}
-            bookmarks={saved}
-            update={update}
-          />
+          <FixtureContext.Provider value={matchInfo(record)}>
+            <Playback
+              key={id + '-' + jump}
+              frames={frames}
+              initial={initial}
+              bookmarks={saved}
+              update={update}
+            />
+          </FixtureContext.Provider>
         ) : (
           <Resource state={{ ...previous, data: null }}>{() => null}</Resource>
         )}
@@ -424,7 +446,8 @@ export function Replay({ m, balls, close }) {
           </details>
         )}
         <small className="replay-tip">
-          Replay pauses the view at the moment you open it. The live feed continues in the background.
+          Replay pauses the view at the moment you open it. The live feed continues in the
+          background.
         </small>
       </div>
     </Modal>
@@ -457,7 +480,11 @@ export function Matchups({ balls, close }) {
             <label>
               <Player name={batter} />
               <small>Batter</small>
-              <select aria-label="Choose batter" value={batter} onChange={(e) => setBat(e.target.value)}>
+              <select
+                aria-label="Choose batter"
+                value={batter}
+                onChange={(e) => setBat(e.target.value)}
+              >
                 {bats.map((x) => (
                   <option key={x}>{x}</option>
                 ))}

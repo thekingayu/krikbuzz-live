@@ -1,4 +1,4 @@
-const version = 'krikbuzz-v9'
+const version = 'krikbuzz-v11'
 self.addEventListener('install', (e) =>
   e.waitUntil(
     (async () => {
@@ -48,7 +48,8 @@ self.addEventListener('fetch', (e) => {
       }
       try {
         const response = await fetch(e.request)
-        if (response.ok && e.request.mode !== 'navigate') await cache.put(e.request, response.clone())
+        if (response.ok && e.request.mode !== 'navigate')
+          await cache.put(e.request, response.clone())
         if (response.ok && e.request.mode === 'navigate') {
           const html = await response.clone().text()
           const assets = [...html.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map((m) => m[1])
@@ -74,13 +75,18 @@ self.addEventListener('push', (e) => {
     self.registration.showNotification('Wicket! · Krikbuzz Live', {
       body: data.text,
       icon: '/icon-192.png',
-      tag: 'wicket-' + data.seq,
+      tag: 'wicket-' + (data.matchId ? data.matchId + '-' : '') + data.seq,
+      data: { id: data.matchId },
     }),
   )
 })
 self.addEventListener('notificationclick', (e) => {
   e.notification.close()
   e.waitUntil(
-    clients.matchAll({ type: 'window' }).then((list) => list[0]?.focus() || clients.openWindow('/')),
+    clients.matchAll({ type: 'window' }).then((list) => {
+      const id = e.notification.data?.id
+      const tab = id ? list.find((w) => new URL(w.url).searchParams.get('match') === id) : list[0]
+      return tab?.focus() || clients.openWindow(id ? '/live?match=' + encodeURIComponent(id) : '/')
+    }),
   )
 })

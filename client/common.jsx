@@ -20,10 +20,58 @@ export function Brand() {
     </a>
   )
 }
-export function Team({ i }) {
-  return <span aria-hidden="true" className={'crest t' + i} />
+import { fixtureFor } from '../shared/fixtures'
+export const FixtureContext = React.createContext(fixtureFor())
+export const useFixture = () => React.useContext(FixtureContext)
+export function Team({ i, team }) {
+  const fixture = useFixture()
+  const side = team || fixture.sides[i]
+  if (side && !['MUM', 'DEL'].includes(side.code))
+    return (
+      <svg aria-hidden="true" viewBox="0 0 80 84" className="crest shield">
+        <path
+          d="M40 3 75 12 72 47Q69 68 40 81Q11 68 8 47L5 12Z"
+          fill={side.color}
+          stroke="white"
+          strokeWidth="2.5"
+        />
+        <path d="M40 7 71 15 40 72Z" fill="#fff" opacity=".12" />
+        <path
+          d="M12 19 40 11 68 19M18 54 40 66 62 54"
+          fill="none"
+          stroke="white"
+          strokeWidth="2.5"
+          opacity=".7"
+        />
+        <text
+          textAnchor="middle"
+          x="40"
+          y="47"
+          fontFamily="Arial,sans-serif"
+          fontWeight="900"
+          fontSize={side.code.length === 4 ? 20 : 25}
+          fill="white"
+        >
+          {side.code}
+        </text>
+      </svg>
+    )
+  return <span aria-hidden="true" className={'crest t' + (side?.code === 'DEL' ? 1 : 0)} />
 }
 export function Player({ name }) {
+  const fixture = useFixture()
+  if (fixture.id !== 'demo') {
+    const side = fixture.sides.find((t) => t.xi?.includes(name))
+    return (
+      <span className="portrait jersey" aria-hidden style={{ '--kit': side?.color || '#185c99' }}>
+        {name
+          ?.split(' ')
+          .map((x) => x[0])
+          .slice(0, 2)
+          .join('')}
+      </span>
+    )
+  }
   const i = squads[0].includes(name) ? squads[0].indexOf(name) : 12 + squads[1].indexOf(name)
   return (
     <span

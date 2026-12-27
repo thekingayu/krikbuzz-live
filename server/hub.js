@@ -1,4 +1,5 @@
 import { WebSocketServer, WebSocket } from 'ws'
+import { channels as roomIds } from '../shared/fixtures.js'
 import { log } from './config.js'
 
 export function replayGate(since, send) {
@@ -33,7 +34,7 @@ export function replayGate(since, send) {
   }
 }
 
-export function createHub(server, repo, authenticate, origins) {
+export function createHub(server, resolveRoom, authenticate, origins) {
   // Compress only public scoreboards. Small events go straight onto the wire
   // and no compression dictionary is shared between messages.
   const wss = new WebSocketServer({
@@ -74,7 +75,7 @@ export function createHub(server, repo, authenticate, origins) {
       !['http://' + req.headers.host, 'https://' + req.headers.host].includes(origin)
     )
       return socket.destroy()
-    if (u.pathname !== '/ws' || id !== 'demo' || !Number.isSafeInteger(since) || since < 0)
+    if (u.pathname !== '/ws' || !roomIds.includes(id) || !Number.isSafeInteger(since) || since < 0)
       return socket.destroy()
     const compact = u.searchParams.get('compact') === '1'
     wss.handleUpgrade(req, socket, head, (ws) =>
@@ -123,7 +124,7 @@ export function createHub(server, repo, authenticate, origins) {
     const gate = replayGate(since, send)
     ws.gate = gate
     group.add(ws)
-    repo.viewerChange?.()
+    let repo
     ws.on('pong', () => {
       ws.lastPong = Date.now()
     })
@@ -131,7 +132,7 @@ export function createHub(server, repo, authenticate, origins) {
     ws.on('close', () => {
       clearTimeout(flushTimer)
       group.delete(ws)
-      repo.viewerChange?.()
+      repo?.viewerChange?.()
     })
     ws.on('message', async (data) => {
       try {
@@ -146,6 +147,9 @@ export function createHub(server, repo, authenticate, origins) {
         ws.uid = null
       }
     })
+    repo = (await resolveRoom(id)).repo
+    if (ws.readyState !== WebSocket.OPEN) return
+    repo.viewerChange?.()
     const { snapshot: initial, through } = repo.connectionHead
       ? await repo.connectionHead(id)
       : { snapshot: await repo.snapshot(id) }
@@ -233,7 +237,7 @@ export function createHub(server, repo, authenticate, origins) {
   return {
     receive,
     metrics,
-    hasViewers: () => wss.clients.size > 0,
+    hasViewers: (id) => (id ? !!channels.get(id)?.size : wss.clients.size > 0),
     close() {
       clearInterval(heartbeat)
       for (const ws of wss.clients) ws.terminate()

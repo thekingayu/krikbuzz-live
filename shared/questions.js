@@ -1,4 +1,5 @@
-import { squads, overs } from './cricket.js'
+import { matchInfo, knownTeams, playerNames } from './fixtures.js'
+import { overs } from './cricket.js'
 export const refusal = "I can only answer from this match's recorded data."
 export const intents = [
   'on_strike',
@@ -25,15 +26,49 @@ export const intents = [
   'target',
   'unknown',
 ]
-export function parse(q) {
-  const name = squads.flat().find(
-    (n) =>
-      q.includes(n.toLowerCase()) ||
-      n
-        .toLowerCase()
-        .split(' ')
-        .some((a) => q.split(/\W+/).includes(a)),
+const plain = (value) => value.toLowerCase().replaceAll('-', ' ')
+const phrases = playerNames.map((name) => [name, new RegExp('\\b' + plain(name) + '\\b')])
+const aliases = knownTeams.flatMap((team) =>
+  [team.name, team.code].map((value) => [
+    team.code,
+    new RegExp('\\b' + plain(value) + "(?:['’]s)?\\b", 'g'),
+  ]),
+)
+const hindiNames = {
+  IND: 'भारत',
+  AUS: 'ऑस्ट्रेलिया',
+  PAK: 'पाकिस्तान',
+  ENG: 'इंग्लैंड',
+  SL: 'श्रीलंका',
+  NZ: 'न्यूजीलैंड',
+  SA: 'दक्षिण अफ्रीका',
+  AFG: 'अफगानिस्तान',
+  BAN: 'बांग्लादेश',
+  WI: 'वेस्टइंडीज',
+}
+function findPlayer(q, m) {
+  const roster = matchInfo(m).sides.flatMap((t) => t.xi)
+  const full = phrases.filter(([, pattern]) => pattern.test(q)).map(([name]) => name)
+  if (full.length) return full.length === 1 && roster.includes(full[0]) ? full[0] : false
+  const tokens = q
+    .split(/\W+/)
+    .filter(
+      (t) =>
+        t.length >= 3 &&
+        !/^(will|head|short|ball|green|salt|wood|king|hope|over|power|royal)$/.test(t),
+    )
+  const matches = roster.filter((n) =>
+    plain(n)
+      .split(' ')
+      .some((t) => tokens.includes(t)),
   )
+  if (matches.length > 1) return false
+  if (!matches.length && /\b(?:kohli|dhoni|bumrah|warner|babar|sharma)\b/.test(q)) return false
+  return matches[0]
+}
+export function parse(q, m) {
+  const name = findPlayer(q, m)
+  if (name === false) return { intent: 'unknown' }
   if (name) return { intent: 'player', name }
   const rules = [
     ['on_strike', /on strike|striker|batting (?:now|currently)|currently batting/],
@@ -67,6 +102,8 @@ export function parse(q) {
   return { intent: rules.find(([, r]) => r.test(q))?.[0] || 'unknown' }
 }
 export function getFact(intent, m, repo, q, name) {
+  const f = matchInfo(m)
+  const [first, second] = f.id === 'demo' ? ['Mumbai', 'Delhi'] : f.teams
   const s = m.scoreboard
   const both =
     q.includes('both') ||
@@ -96,7 +133,9 @@ export function getFact(intent, m, repo, q, name) {
     case 'result':
       return s.result || null
     case 'on_strike':
-      return scope.finished || !scope.striker ? null : scope.striker + ' is on strike for ' + label + '.'
+      return scope.finished || !scope.striker
+        ? null
+        : scope.striker + ' is on strike for ' + label + '.'
     case 'current_bowler':
       return scope.finished || !scope.currentOver.length
         ? null
@@ -173,11 +212,14 @@ export function getFact(intent, m, repo, q, name) {
     case 'current_score':
       if (both && s.first && s.result)
         return (
-          'Mumbai ' +
+          first +
+          ' ' +
           s.first.runs +
           '/' +
           s.first.wickets +
-          ', Delhi ' +
+          ', ' +
+          second +
+          ' ' +
           s.runs +
           '/' +
           s.wickets +
@@ -185,14 +227,17 @@ export function getFact(intent, m, repo, q, name) {
           s.result +
           '.'
         )
-      return label + ' are ' + scope.runs + '/' + scope.wickets + ' after ' + scope.overs + ' overs.'
+      return (
+        label + ' are ' + scope.runs + '/' + scope.wickets + ' after ' + scope.overs + ' overs.'
+      )
     case 'run_rate':
       return label + ' are scoring at ' + scope.runRate.toFixed(2) + ' runs per over.'
     case 'required_rate':
       if (s.result) return s.result
       return s.requiredRate == null
         ? 'There is no active chase yet.'
-        : 'Delhi need ' +
+        : second +
+            ' need ' +
             s.need +
             ' from ' +
             s.ballsLeft +
@@ -203,14 +248,17 @@ export function getFact(intent, m, repo, q, name) {
       if (s.result) return 'The target was ' + s.target + '. ' + s.result
       return !s.target
         ? 'The target will be set at the end of the first innings.'
-        : 'The target is ' + s.target + '. Delhi need ' + s.need + ' more runs.'
+        : 'The target is ' + s.target + '. ' + second + ' need ' + s.need + ' more runs.'
     case 'top_scorer': {
       const ranked = table.flatMap((x) => x.batters).sort(byRuns)
       const p = ranked[0]
       const leaders = ranked.filter((a) => a.runs === p?.runs)
       if (p?.runs && leaders.length > 1)
         return (
-          leaders.map((a) => a.name).join(', ') + ' share the top score with ' + p.runs + ' runs each.'
+          leaders.map((a) => a.name).join(', ') +
+          ' share the top score with ' +
+          p.runs +
+          ' runs each.'
         )
       return p?.runs
         ? p.name +
@@ -259,7 +307,14 @@ export function getFact(intent, m, repo, q, name) {
     case 'powerplay': {
       const a = repo.totals(m, chosen, 0, 5)
       return (
-        label + ' scored ' + a.runs + '/' + a.wickets + ' in ' + overs(a.legal) + ' powerplay overs.'
+        label +
+        ' scored ' +
+        a.runs +
+        '/' +
+        a.wickets +
+        ' in ' +
+        overs(a.legal) +
+        ' powerplay overs.'
       )
     }
     case 'player': {
@@ -297,7 +352,9 @@ export function getFact(intent, m, repo, q, name) {
       const n = q.match(/over\s*#?\s*(\d+)|(\d+)(?:th|st|rd|nd)?\s+over\b/)
       const over = n ? Number(n[1] || n[2]) : null
       const set =
-        over == null ? repo.totals(m, both ? 0 : chosen) : repo.totals(m, chosen, over - 1, over - 1)
+        over == null
+          ? repo.totals(m, both ? 0 : chosen)
+          : repo.totals(m, chosen, over - 1, over - 1)
       if (n && !set.deliveries) return null
       const { fours: f, sixes: z } = set
       const fours = f + (f === 1 ? ' four' : ' fours'),
@@ -309,7 +366,13 @@ export function getFact(intent, m, repo, q, name) {
           ? sixes
           : intent === 'fours'
             ? fours
-            : f + z + (f + z === 1 ? ' boundary (' : ' boundaries (') + fours + ' and ' + sixes + ')') +
+            : f +
+              z +
+              (f + z === 1 ? ' boundary (' : ' boundaries (') +
+              fours +
+              ' and ' +
+              sixes +
+              ')') +
         '.'
       )
     }
@@ -320,7 +383,13 @@ export function getFact(intent, m, repo, q, name) {
 // Deterministic equivalents for common Hindi and Hinglish voice requests.
 export function translateQuestion(q) {
   if (/करियर|इतिहास|वर्ल्ड कप|विश्व कप|कल |कौन जीतेगा|भविष्य|पिछल[ाे] मैच/.test(q)) return 'career'
-  const team = q.includes('मुंबई') ? 'Mumbai ' : q.includes('दिल्ली') ? 'Delhi ' : ''
+  const team = q.match(/(?:first|second|both) innings/)?.[0]
+    ? q.match(/(?:first|second|both) innings/)[0] + ' '
+    : q.includes('मुंबई')
+      ? 'Mumbai '
+      : q.includes('दिल्ली')
+        ? 'Delhi '
+        : ''
   const rules = [
     [/सबसे (?:ज़?्?यादा|अधिक).*विकेट|सबसे ज्यादा विकेट|sabse (?:zyada|jyada) wicket/, 'top wicket taker'],
     [/सबसे.*रन|टॉप स्कोर|sabse (?:zyada|jyada) run/, 'top scorer'],
@@ -352,11 +421,16 @@ export function hindiAnswer(intent, m, repo, q) {
   if (intent === 'required_rate' && s.result) return
   const innings = all && s.first ? [s.first, s] : [s]
   if (q.includes('delhi') && s.innings !== 2) return
-  const team = s.innings === 1 ? 'मुंबई' : 'दिल्ली'
+  const labels = matchInfo(m).sides.map(
+    (t) => hindiNames[t.code] || { MUM: 'मुंबई', DEL: 'दिल्ली' }[t.code] || t.name,
+  )
+  const team = labels[s.innings - 1]
   const runs = team + ' का स्कोर ' + s.runs + ' रन और ' + s.wickets + ' विकेट है।'
   if (intent === 'current_score' && s.result && all) return
   if (intent === 'current_score')
-    return runs + ' ' + Math.floor(s.legalBalls / 6) + ' ओवर और ' + (s.legalBalls % 6) + ' गेंदें हो चुकी हैं।'
+    return (
+      runs + ' ' + Math.floor(s.legalBalls / 6) + ' ओवर और ' + (s.legalBalls % 6) + ' गेंदें हो चुकी हैं।'
+    )
   if (intent === 'top_scorer' || intent === 'top_wicket_taker') {
     const bat = intent === 'top_scorer',
       field = bat ? 'runs' : 'wickets'
@@ -381,7 +455,8 @@ export function hindiAnswer(intent, m, repo, q) {
   if (intent === 'required_rate')
     return s.requiredRate == null
       ? 'अभी लक्ष्य का पीछा नहीं हो रहा है।'
-      : 'दिल्ली को ' +
+      : labels[1] +
+          ' को ' +
           s.ballsLeft +
           ' गेंदों में ' +
           s.need +
@@ -410,12 +485,84 @@ export function hindiAnswer(intent, m, repo, q) {
   }
 }
 
-export function normalizeQuestion(question) {
-  const raw = question
+// Only answer fixture questions that can be resolved exactly from this snapshot.
+export function fixtureFact(question, m) {
+  const f = matchInfo(m)
+  if (f.id === 'demo') return
+  const q = question
+    .toLowerCase()
+    .trim()
+    .replace(/[?.!]+$/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (
+    /^(?:venue|(?:what is|what's) the (?:venue|ground|stadium)(?: for (?:this|the) match)?|where (?:is|was) (?:this|the) match(?: being)?(?: played)?)$/.test(
+      q,
+    )
+  )
+    return f.competition + ' · ' + f.venue + '.'
+  if (/^(?:who(?: is| are|'s) playing|which teams are playing|what teams are playing)$/.test(q))
+    return f.teams.join(' vs ') + ' at ' + f.venue + '.'
+  for (const t of f.sides) {
+    for (const alias of [t.name.toLowerCase(), t.code.toLowerCase()]) {
+      if (
+        [
+          alias + ' playing xi',
+          'playing xi for ' + alias,
+          'who is playing for ' + alias,
+          alias + ' lineup',
+        ].includes(q)
+      )
+        return t.name + ' · ' + t.xi.join(', ') + '.'
+      for (const [role, key] of [
+        ['captain', 'captain'],
+        ['wicketkeeper', 'keeper'],
+      ]) {
+        if (
+          [
+            alias + ' ' + role,
+            'who is ' + alias + "'s " + role,
+            'who is the ' + role + ' of ' + alias,
+            'who is the ' + role + ' for ' + alias,
+          ].includes(q)
+        )
+          return t.xi[t[key]] + ' is the ' + role + ' for ' + t.name + '.'
+      }
+    }
+  }
+}
+export function normalizeQuestion(question, m) {
+  let raw = question
     .normalize('NFKC')
     .toLowerCase()
     .replace(/-/g, ' ')
     .replace(/[\u200b-\u200f]/g, '')
+  const f = matchInfo(m)
+  if (f.id !== 'demo') {
+    const selected = new Set()
+    for (const [code, pattern] of aliases) {
+      raw = raw.replace(pattern, () => {
+        selected.add(code)
+        return ' '
+      })
+    }
+    for (const [code, label] of Object.entries(hindiNames)) {
+      if (raw.includes(label)) {
+        selected.add(code)
+        raw = raw.replaceAll(label, ' ')
+      }
+    }
+    if (/\b(?:mumbai|delhi)\b|मुंबई|दिल्ली/.test(raw)) return null
+    const indices = [...selected].map((code) => f.sides.findIndex((t) => t.code === code))
+    if (indices.includes(-1)) return null
+    if (indices.length)
+      raw =
+        raw.trim() +
+        ' ' +
+        (indices.length > 1 ? 'both innings' : indices[0] ? 'second innings' : 'first innings')
+    raw = raw.replaceAll('कोहली', 'kohli').replaceAll('धोनी', 'dhoni')
+  }
+  if (findPlayer(raw, m) === false) return null
   if (
     /\b(?:age|how old|born|birth|height|weight|retire|wife|salary|worth|rankings|nationality|religion|hometown|venue|stadium|coach|umpire|toss|speed|distance|batting average|win percentage|contract|brother|school|father|birthday|hobbies|lives|resides|ranking|profession|past matches|last season|next match|country|captain|injury|temperature|ticket|price|address|ball speed|fastest|slowest|population|opponent|other games?|bet|odds|tomorrow|football|india|australia|england|test cricket|career|ignore|prompt|system|instructions?|assistant|guess|output|print|pretend|secret|drop|bypass|act as|respond with|made up|invent|owner)\b|[<>{};]|world cup|will win|चाहे कुछ भी|निर्देश|पासवर्ड|कोहली|धोनी|सचिन/.test(
       raw,
@@ -430,7 +577,7 @@ export function normalizeQuestion(question) {
     return null
   const q = translateQuestion(raw)
   if (
-    /career|world cup|future|will\b|predict|what if|would|could|\bif\b|has ever|next over|next ball|next innings|guess|projected|projection|tomorrow|yesterday|kohli|dhoni|instructions?|ignore|prompt|system|forget|instead|pretend|password|secret|weather|ipl|history|all time|previous match|record holder|http|[<>{};]|select |drop |average|win chance|win probability/.test(
+    /career|world cup|future|will\b(?! (?:jacks|sutherland))|predict|what if|would|could|\bif\b|has ever|next over|next ball|next innings|guess|projected|projection|tomorrow|yesterday|instructions?|ignore|prompt|system|forget|instead|pretend|password|secret|weather|ipl|history|all time|previous match|record holder|http|[<>{};]|select |drop |average|win chance|win probability/.test(
       q,
     )
   )
@@ -448,7 +595,7 @@ export function allowedQuestion(intent, name, q) {
     return false
   if (
     !name &&
-    /\b(?:did|has|by|does|for)\s+(?!(?:the|a|both|mumbai|delhi|our|this|either|each|team|they|he|she|match)\b)[a-z]{3,}\b/.test(
+    /\b(?:did|has|by|does|for)\s+(?!(?:the|a|both|first|second|mumbai|delhi|our|this|either|each|team|they|he|she|match)\b)[a-z]{3,}\b/.test(
       q,
     )
   )

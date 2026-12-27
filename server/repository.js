@@ -2,16 +2,17 @@ import Database from 'better-sqlite3'
 import { mkdirSync, readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import bcrypt from 'bcryptjs'
-import { teams, nextOver, points, template } from '../shared/cricket.js'
+import { fixtureFor } from '../shared/fixtures.js'
+import { nextOver, points, template } from '../shared/cricket.js'
 import { scoreboard, delivery, highlights } from './score.js'
 
 export const fail = (status, message, extra = {}) => {
   throw Object.assign(new Error(message), { status, extra })
 }
-export function repository(config) {
+export function repository(config, channel = 'demo', sharedDb) {
   const path = config.dbPath
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
-  const db = new Database(path)
+  const db = sharedDb || new Database(path)
   db.pragma('busy_timeout = 5000')
   db.pragma('journal_mode = WAL')
   db.pragma('foreign_keys = ON')
@@ -42,6 +43,7 @@ export function repository(config) {
     return user(inserted.lastInsertRowid)
   }
   atomic(() => {
+    if (sharedDb) return
     const admin = account(config.adminEmail)
     if (!admin)
       register(config.adminEmail, 'Match admin', bcrypt.hashSync(config.adminPassword, 10), 'admin')
@@ -52,10 +54,29 @@ export function repository(config) {
         bcrypt.hashSync(config.adminPassword, 10),
         admin.id,
       )
-    run("INSERT OR IGNORE INTO matches(id,speed) VALUES('demo',?)", config.interval)
-    run("UPDATE matches SET speed=? WHERE id='demo'", config.interval)
   })()
-  const match = (id = 'demo') => one('SELECT * FROM matches WHERE id=?', id)
+  function remember(id, game) {
+    run(
+      'INSERT OR IGNORE INTO fixtures VALUES (?,?,?)',
+      id,
+      game,
+      JSON.stringify(fixtureFor(id, game)),
+    )
+  }
+  const fixtureOf = (id, game) => {
+    const row = one('SELECT fixture FROM fixtures WHERE match_id=? AND game=?', id, game)
+    return row ? JSON.parse(row.fixture) : fixtureFor(id, game)
+  }
+  const match = (id = channel) => {
+    const state = one('SELECT * FROM matches WHERE id=?', id)
+    if (!state) return
+    return { ...state, fixture: fixtureOf(id, state.game) }
+  }
+  atomic(() => {
+    run('INSERT OR IGNORE INTO matches(id,speed) VALUES(?,?)', channel, config.interval)
+    run('UPDATE matches SET speed=? WHERE id=?', config.interval, channel)
+    remember(channel, match().game)
+  })()
   const history = (id, since = 0, limit = 5000) =>
     all(
       'SELECT b.*, c.text AS commentary,EXISTS(SELECT 1 FROM model_commentary mc WHERE mc.match_id=b.match_id AND mc.seq=b.seq) AS generated FROM balls b LEFT JOIN commentary c ON c.match_id=b.match_id AND b.seq=c.seq WHERE b.match_id=? AND b.seq>? ORDER BY b.seq LIMIT ?',
@@ -71,20 +92,21 @@ export function repository(config) {
       m.id,
       m.game,
     ).map((h) => ({ ...h, highlights: JSON.parse(h.highlights) }))
-  const snapshot = db.transaction((id = 'demo') => {
+  const snapshot = db.transaction((id = channel) => {
     const m = match(id),
       rows = gameBalls(m)
     return {
       ...m,
-      teams,
-      scoreboard: scoreboard(rows, m.innings),
+      teams: m.fixture.teams,
+      startedAt: rows[0]?.ts,
+      scoreboard: scoreboard(rows, m.innings, m.fixture),
       summaries: summaries(m),
       startSeq: rows[0]?.seq || m.seq + 1,
     }
   })
   const predict = atomic((id, uid, { innings, over, bucket }) => {
     const m = match(id),
-      s = scoreboard(gameBalls(m), m.innings),
+      s = scoreboard(gameBalls(m), m.innings, m.fixture),
       next = nextOver(s)
     if (!next || innings < next.innings || (innings === next.innings && over < next.over))
       fail(409, 'locked')
@@ -170,13 +192,14 @@ export function repository(config) {
         m.id,
       )
       m = match()
+      remember(m.id, m.game)
     }
     const rows = gameBalls(m),
-      before = scoreboard(rows, m.innings)
+      before = scoreboard(rows, m.innings, m.fixture)
     const b = delivery(m, before, random)
     const overStart = !before.currentOver.some((x) => x.over === b.over)
     add.run(b)
-    const s = scoreboard([...rows, b], m.innings)
+    const s = scoreboard([...rows, b], m.innings, m.fixture)
     const resume = s.finished ? b.ts + m.speed : 0
     run('UPDATE matches SET seq=?,resume_at=? WHERE id=?', b.seq, resume, m.id)
     const results =
@@ -196,7 +219,8 @@ export function repository(config) {
         seq: b.seq,
         resume_at: resume,
         scoreboard: s,
-        teams,
+        teams: m.fixture.teams,
+        startedAt: rows[0]?.ts || b.ts,
         startSeq: rows[0]?.seq || b.seq,
         summaries: summaries(m),
       },
@@ -207,6 +231,7 @@ export function repository(config) {
     else if (action === 'reset')
       run("UPDATE matches SET game=game+1,innings=1,resume_at=0,status='live' WHERE id=?", id)
     else run('UPDATE matches SET status=? WHERE id=?', action === 'pause' ? 'paused' : 'live', id)
+    if (action === 'reset') remember(id, match(id).game)
     return snapshot(id)
   })
   const chat = (id, limit) =>
@@ -256,7 +281,8 @@ export function repository(config) {
     if (
       (kind === 'commentary' || kind === 'summary') &&
       (day.automatic >= Math.ceil(cap / 2) || day.n >= cap - Math.min(6, Math.floor(cap / 4)))
-    ) return false
+    )
+      return false
     if (kind === 'commentary' && day.last != null && now - day.last < spacing) return false
     run('INSERT INTO model_usage(kind,ts) VALUES (?,?)', kind, now)
     return true
@@ -294,20 +320,30 @@ export function repository(config) {
     recorded: (id, game) =>
       !!one('SELECT 1 present FROM balls WHERE match_id=? AND game=? LIMIT 1', id, game),
     lastDelivery: () =>
-      one('SELECT ts FROM balls WHERE match_id=? ORDER BY seq DESC LIMIT 1', 'demo')?.ts,
-    games: (id, before) =>
+      one('SELECT ts FROM balls WHERE match_id=? ORDER BY seq DESC LIMIT 1', channel)?.ts,
+    games: (
+      id,
+      before,
+      until = Number.MAX_SAFE_INTEGER,
+      { from = 1, limit = 12, complete = null } = {},
+    ) =>
       all(
-        `SELECT game, min(seq) AS firstSeq, max(seq) AS lastSeq, max(ts) AS endedAt,
+        `SELECT game, min(ts) AS startedAt, min(seq) AS firstSeq, max(seq) AS lastSeq, max(ts) AS endedAt,
        sum(CASE WHEN innings=1 THEN total_runs ELSE 0 END) AS mumbai,
        sum(CASE WHEN innings=2 THEN total_runs ELSE 0 END) AS delhi,
        max(innings) AS innings, sum(runs_bat IN (4,6)) boundaries,
        sum(CASE WHEN innings=1 THEN wicket ELSE 0 END) AS mumWickets,
        sum(CASE WHEN innings=2 THEN wicket ELSE 0 END) AS delWickets,
        EXISTS(SELECT 1 FROM innings_summaries s WHERE s.match_id=b.match_id AND s.game=b.game AND s.innings=2) AS completed
-       FROM balls b WHERE match_id=? AND game<? GROUP BY game ORDER BY game DESC LIMIT 12`,
+       FROM balls b WHERE match_id=? AND game<? AND game>=? GROUP BY game HAVING max(ts)<? AND (? IS NULL OR completed=?) ORDER BY game DESC LIMIT ?`,
         id,
         before,
-      ),
+        from,
+        until,
+        complete,
+        complete,
+        limit,
+      ).map((g) => ({ ...g, id, fixture: fixtureOf(id, g.game) })),
     replay: (id, game) =>
       db.transaction(() => {
         const rows = all(
@@ -317,13 +353,17 @@ export function repository(config) {
           game,
         )
         if (!rows.length) fail(404, 'No deliveries in this game')
+        const fixture = fixtureOf(id, game)
         return {
           id,
           game,
+          fixture,
+          teams: fixture.teams,
+          startedAt: rows[0].ts,
           seq: rows.at(-1).seq,
           innings: rows.at(-1).innings,
           balls: rows,
-          scoreboard: scoreboard(rows, rows.at(-1).innings),
+          scoreboard: scoreboard(rows, rows.at(-1).innings, fixture),
           summaries: summaries({ id, game }),
         }
       })(),
@@ -371,6 +411,9 @@ export function repository(config) {
       run('INSERT OR REPLACE INTO subscriptions VALUES(?,?)', s.endpoint, JSON.stringify(s)),
     unsubscribe: (url) => run('DELETE FROM subscriptions WHERE endpoint=?', url),
     subscriptions: () => all('SELECT data FROM subscriptions').map((x) => JSON.parse(x.data)),
-    close: () => db.close(),
+    forChannel: (id) => repository(config, id, db),
+    close: () => {
+      if (!sharedDb) db.close()
+    },
   }
 }

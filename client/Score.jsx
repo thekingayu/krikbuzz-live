@@ -9,10 +9,11 @@ import {
   CheckCircle2,
   ChartNoAxesCombined,
 } from 'lucide-react'
-import { teams } from '../shared/cricket'
+import { useFixture } from './common'
 import { Heading, Team, Player, Chip, Bat, Modal, Link } from './common'
 import { api, path } from './live'
 export function Hero({ match: m, status, notify, bursts, share }) {
+  const { teams, venue, competition } = useFixture()
   const s = m.scoreboard
   const label =
     status === 'polling'
@@ -54,13 +55,13 @@ export function Hero({ match: m, status, notify, bursts, share }) {
             <i />
             {label}
           </span>
-          <span>T20</span>
+          <span>{competition}</span>
           <b />
           Match {String(m.game).padStart(2, '0')}
           <b className="venue" />
           <span className="venue">
             <MapPin size={14} />
-            Wankhede Stadium, Mumbai
+            {venue}
           </span>
         </div>
         <button
@@ -81,10 +82,10 @@ export function Hero({ match: m, status, notify, bursts, share }) {
           {s.freeHit && !s.finished && <strong className="free-hit">Free hit</strong>}
           {s.result ||
             (s.target
-              ? 'Delhi need ' + s.need + ' runs from ' + s.ballsLeft + ' balls'
+              ? teams[1] + ' need ' + s.need + ' runs from ' + s.ballsLeft + ' balls'
               : s.finished
-                ? 'Innings break · Delhi need ' + (s.runs + 1) + ' to win'
-                : 'Mumbai Mavericks won the toss and elected to bat')}
+                ? 'Innings break · ' + teams[1] + ' need ' + (s.runs + 1) + ' to win'
+                : teams[0] + ' won the toss and elected to bat')}
         </p>
       </div>
       <div className="strip">
@@ -259,6 +260,7 @@ export function Scorecard({ s, rail, download }) {
   )
 }
 export function Probability({ s }) {
+  const { sides } = useFixture()
   const [open, setOpen] = useState(false)
   return (
     <section className="panel odds">
@@ -286,10 +288,10 @@ export function Probability({ s }) {
       <div className="prob-label">
         <span>
           <Team i={0} />
-          MUM <b>{s.probability}%</b>
+          {sides[0].code} <b>{s.probability}%</b>
         </span>
         <span>
-          <b>{100 - s.probability}%</b> DEL <Team i={1} />
+          <b>{100 - s.probability}%</b> {sides[1].code} <Team i={1} />
         </span>
       </div>
       <div className="meter">
@@ -311,6 +313,7 @@ export function Summary({ rows }) {
   ))
 }
 export function Charts({ s, balls }) {
+  const { sides } = useFixture()
   const [mode, setMode] = useState('Runs by over')
   const sets = [s.first, s].filter(Boolean)
   function series(x) {
@@ -458,8 +461,8 @@ export function Charts({ s, balls }) {
             )}
           </svg>
           <div className="legend">
-            <span>● Mumbai</span>
-            {s.first && <span>● Delhi</span>}
+            <span>● {sides[0].code}</span>
+            {s.first && <span>● {sides[1].code}</span>}
             {mode === 'Run rate' && s.first && <span>┄ Required</span>}
           </div>
         </>

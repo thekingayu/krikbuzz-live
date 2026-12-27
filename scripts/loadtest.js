@@ -2,6 +2,7 @@ import WebSocket from 'ws'
 import assert from 'node:assert/strict'
 const port = process.env.PORT || 3000
 const base = process.env.BASE_URL || 'http://127.0.0.1:' + port
+const matchId = encodeURIComponent(process.env.MATCH_ID || 'demo')
 const clients = Number(process.env.CLIENTS || 50)
 const sample = Number(process.env.BALLS || 8)
 const ramp = Number(process.env.CONNECT_INTERVAL_MS || 0)
@@ -29,8 +30,13 @@ async function clockBounds() {
 }
 const clock = await clockBounds()
 const url =
-  base.replace(/^http/, 'ws') + '/ws?matchId=demo&' + (compact ? 'compact=1&' : '') + 'since='
-const state = await (await fetch(base + '/api/matches/demo')).json()
+  base.replace(/^http/, 'ws') +
+  '/ws?matchId=' +
+  matchId +
+  '&' +
+  (compact ? 'compact=1&' : '') +
+  'since='
+const state = await (await fetch(base + '/api/matches/' + matchId)).json()
 assert.ok(Number.isSafeInteger(state.seq), 'No valid starting sequence')
 const sockets = [],
   last = Array(clients).fill(state.seq),

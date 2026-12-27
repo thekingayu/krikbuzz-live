@@ -1,4 +1,5 @@
 import { scoreboard } from '../shared/scoreboard.js'
+import { matchInfo } from '../shared/fixtures.js'
 import { template } from '../shared/cricket.js'
 
 // A responsive socket is one that advances the score. Heartbeats, reactions
@@ -38,10 +39,13 @@ export function startStream({
     // score read over HTTPS only after a live ball misses its usual cadence.
     // Stagger the reads across fans and leave the hard stall timer in place.
     if (expectBall && head.status === 'live') {
-      probe = setTimeout(() => {
-        if (!syncing && !backingUp && head.status === 'live' && !globalThis.document?.hidden)
-          refresh(true)
-      }, (head.speed || 2500) + 280 + Math.random() * 60)
+      probe = setTimeout(
+        () => {
+          if (!syncing && !backingUp && head.status === 'live' && !globalThis.document?.hidden)
+            refresh(true)
+        },
+        (head.speed || 2500) + 280 + Math.random() * 60,
+      )
     }
   }
   function drop() {
@@ -161,13 +165,17 @@ export function startStream({
         // an authoritative refresh rather than displaying an estimated score.
         if (m.score && !syncing) {
           const [runs, wickets, legal] = m.score
-          const score = scoreboard(history, m.innings)
+          const nextGame = head.game !== m.game
+          const fixture = matchInfo(nextGame ? m : head)
+          const score = scoreboard(history, m.innings, fixture)
           if (score.runs !== runs || score.wickets !== wickets || score.legalBalls !== legal)
             return stale()
-          const nextGame = head.game !== m.game
           head = {
             ...head,
             game: m.game,
+            fixture,
+            teams: fixture.teams,
+            startedAt: nextGame ? m.ts : head.startedAt,
             innings: m.innings,
             seq,
             scoreboard: score,

@@ -79,6 +79,26 @@ try {
     email: 'admin@krikbuzz.live',
     password: env.ADMIN_PASSWORD,
   })
+  // Concurrent room creation must share accounts but isolate event journals and scores.
+  const leagueIds = ['ipl', 'bbl', 'world-cup', 'asia-cup', 't20i']
+  const matches = await Promise.all(leagueIds.map((id, i) => call(i % 2, 'matches/' + id)))
+  for (const [i, id] of leagueIds.entries()) {
+    const game = matches[i]
+    assert.equal(game.fixture.id, id)
+    const base = 'matches/' + id
+    const peer = await call(1 - (i % 2), base + '?include=balls')
+    assert.deepEqual(peer.fixture, game.fixture)
+    assert(peer.balls.every((b) => b.match_id === id))
+  }
+  const before = await call(0, 'matches/ipl')
+  const archived = await call(1, 'matches/ipl/simulate', { action: 'reset' }, admin.token)
+  assert.equal(archived.game, before.game + 1)
+  const past = await call(0, 'matches/ipl/games/' + before.game)
+  assert.deepEqual(past.fixture, before.fixture)
+  assert.equal((await call(0, 'archive?competition=ipl'))[0].game, before.game)
+  assert.equal((await call(1, 'matches')).length, 6)
+  assert.equal((await call(1, 'matches/ipl/standings')).table.length, 10)
+  assert.equal((await call(1, 'matches/bbl')).game, matches[1].game)
   const control = async (action) => call(1, path + '/simulate', { action }, admin.token)
   await control('reset')
   await control('pause')

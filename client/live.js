@@ -1,19 +1,34 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { startStream } from './stream'
 
+import { channels, featured } from '../shared/fixtures'
+const params = new URLSearchParams(globalThis.location?.search)
+const requested = params.get('match')
+export const matchId = channels.includes(requested)
+  ? requested
+  : params.has('game')
+    ? 'demo'
+    : featured
+const storageKey = (key) =>
+  'kb:' +
+  (matchId !== 'demo' && ['cache', 'bookmarks', 'recent', 'seq'].includes(key)
+    ? matchId + ':'
+    : '') +
+  key
 export const read = (key, def = null) => {
   try {
-    return JSON.parse(localStorage.getItem('kb:' + key)) ?? def
+    if ((key === 'push' || key === 'alerts') && read('alertChannel', 'demo') !== matchId) return def
+    return JSON.parse(localStorage.getItem(storageKey(key))) ?? def
   } catch {
     return def
   }
 }
 export const save = (key, x) => {
   try {
-    localStorage.setItem('kb:' + key, JSON.stringify(x))
+    localStorage.setItem(storageKey(key), JSON.stringify(x))
   } catch {}
 }
-export const path = '/matches/demo'
+export const path = '/matches/' + matchId
 export async function api(url, body, method, signal) {
   const signingIn = ['/auth/login', '/auth/signup', '/auth/key'].includes(url)
   const session = signingIn ? null : read('session')
@@ -37,7 +52,7 @@ export async function api(url, body, method, signal) {
     const msg =
       r.status === 429
         ? 'Slow down. Try again in ' + r.headers.get('Retry-After') + 's.'
-          : r.status === 422 && data.reason
+        : r.status === 422 && data.reason
           ? data.error + ' · ' + data.reason
           : data.error === 'locked'
             ? 'That over has already started.'
@@ -140,7 +155,9 @@ export function useLive(onEvent) {
         new WebSocket(
           (location.protocol === 'https:' ? 'wss://' : 'ws://') +
             location.host +
-            '/ws?matchId=demo&compact=1&since=' +
+            '/ws?matchId=' +
+            matchId +
+            '&compact=1&since=' +
             since,
         ),
       fetchScore: (since, signal) =>
@@ -183,7 +200,8 @@ export async function showWicket(e) {
   const options = {
     body: e.dismissed + ' is out! Wicket for ' + e.bowler + '.',
     icon: '/icon-192.png',
-    tag: 'wicket-' + e.seq,
+    tag: 'wicket-' + matchId + '-' + e.seq,
+    data: { id: matchId },
   }
   const worker = await navigator.serviceWorker?.getRegistration()
   if (worker?.active) return worker.showNotification(title, options)
@@ -216,7 +234,7 @@ export async function alerts(enabled) {
             new Promise((_, reject) => setTimeout(reject, 6000)),
           ])
         }
-        await api('/push', sub.toJSON())
+        await api('/push', { ...sub.toJSON(), matchId })
         push = true
       } else if (sub) {
         const endpoint = sub.endpoint
@@ -227,6 +245,7 @@ export async function alerts(enabled) {
       if (!enabled) throw Error('Could not update push settings. Please retry.')
     }
   }
+  save('alertChannel', matchId)
   save('push', push)
   save('alerts', enabled)
   return push

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
+  CalendarDays,
   Radio,
   List,
   Target,
@@ -22,23 +23,26 @@ import {
   Heart,
   ArrowUp,
 } from 'lucide-react'
-import { useLive, useResource, api, path, read, save, showWicket } from './live'
+import { matchId, useLive, useResource, api, path, read, save, showWicket } from './live'
 import { Scorecard, Hero, Probability, Summary, Charts } from './Score'
 import { Board, Chat, Feed, Ask, Predict, Digest } from './Fans'
 import { Admin, Login, Preferences, shareScore } from './Account'
-import { Brand, Retry, Loading, Modal } from './common'
+import { matchInfo, fixtureFor, matchUrl } from '../shared/fixtures'
+import { CompetitionBar, Matches, Results } from './Fixtures'
+import { FixtureContext, Brand, Retry, Loading, Modal } from './common'
 import { InstallApp, isStandalone } from './InstallApp'
 import { Replay, Matchups, AudioOptions, ToolRail, useAudio } from './MatchTools'
 import { nextOver } from '../shared/cricket'
 import './styles.css'
 import './extras.css'
-import { AnalysisPage, ScoreRibbon, LivePulse, HistoryPage } from './DataPages'
+import { AnalysisPage, ScoreRibbon, LivePulse } from './DataPages'
 import { pages, titleFor } from '../shared/pages'
 import './data.css'
 import './footer.css'
 
 const tabs = [
   ['Live', Radio],
+  ['Matches', CalendarDays],
   ['Analytics', ChartNoAxesCombined],
   ['Players', Users],
   ['History', History],
@@ -70,7 +74,7 @@ function Footer({ download }) {
       <div className="footer-main">
         <div className="footer-brand">
           <Brand />
-          <p>Simulated T20 cricket · Mumbai vs Delhi</p>
+          <p>Simulated T20 cricket · Leagues & internationals</p>
           <button className="footer-download" onClick={download}>
             <Download size={16} /> Download app
           </button>
@@ -78,6 +82,7 @@ function Footer({ download }) {
         <div className="footer-links">
           <h2>Match centre</h2>
           <a href="/live">Live score</a>
+          <a href="/matches">All matches</a>
           <a href="/feed">Ball by ball</a>
           <a href="/history">Match history</a>
         </div>
@@ -179,6 +184,7 @@ function App() {
     }
   }
   const { match: m, balls, status, retry, identify } = useLive(onEvent)
+  const fixture = m ? matchInfo(m) : fixtureFor(matchId)
   const audio = useAudio(balls, status)
   const next = m && nextOver(m.scoreboard)
   const poll = useResource(
@@ -238,6 +244,8 @@ function App() {
         return
       const dest = new URL(link.href)
       if (dest.origin !== location.origin || !Object.hasOwn(pages, dest.pathname.slice(1))) return
+      if (dest.searchParams.has('match') && dest.searchParams.get('match') !== matchId) return
+      dest.searchParams.set('match', matchId)
       e.preventDefault()
       history.pushState({}, '', dest)
       setDialog('')
@@ -302,9 +310,13 @@ function App() {
   )
   const stats = m && (
     <>
-      <Scorecard s={s} rail={rail} download={() =>
-        shareScore(m, notify, true).catch(() => notify('Couldn’t save the score. Please retry.'))
-      } />
+      <Scorecard
+        s={s}
+        rail={rail}
+        download={() =>
+          shareScore(m, notify, true).catch(() => notify('Couldn’t save the score. Please retry.'))
+        }
+      />
       <Summary rows={m.summaries} />
     </>
   )
@@ -320,7 +332,7 @@ function App() {
               <a
                 key={label}
                 className={phoneTabs.includes(label) ? 'primary-tab' : 'wide-tab'}
-                href={'/' + label.toLowerCase()}
+                href={matchUrl(label.toLowerCase(), matchId)}
                 aria-current={page === label.toLowerCase() ? 'page' : undefined}
               >
                 <Icon size={18} strokeWidth={2} />
@@ -384,7 +396,7 @@ function App() {
             {tabs.map(([label, Icon]) => (
               <a
                 key={label}
-                href={'/' + label.toLowerCase()}
+                href={matchUrl(label.toLowerCase(), matchId)}
                 aria-current={page === label.toLowerCase() ? 'page' : undefined}
               >
                 <Icon size={23} />
@@ -397,111 +409,120 @@ function App() {
           </button>
         </Modal>
       )}
-      <main className="wrap" tabIndex={-1}>
-        <h1 className="sr-only">Krikbuzz Live · Mumbai Mavericks vs Delhi Dynamos</h1>
-        {status !== 'live' && status !== 'connecting' && (
-          <div className="banner" role="status">
-            <WifiOff size={18} />
-            {status === 'offline'
-              ? 'Offline, showing last known score'
-              : status === 'polling'
-                ? 'Updating scores while the live connection recovers.'
-                : 'Reconnecting… Showing the last saved score.'}
-            <button onClick={retry}>Retry</button>
-          </div>
-        )}
-        {!m ? (
-          status === 'error' || status === 'offline' ? (
-            <Retry retry={retry} label="Match unavailable" />
+      <FixtureContext.Provider value={fixture}>
+        <main className="wrap" tabIndex={-1}>
+          <h1 className="sr-only">Krikbuzz Live · {fixture.teams.join(' vs ')} Dynamos</h1>
+          {status !== 'live' && status !== 'connecting' && (
+            <div className="banner" role="status">
+              <WifiOff size={18} />
+              {status === 'offline'
+                ? 'Offline, showing last known score'
+                : status === 'polling'
+                  ? 'Updating scores while the live connection recovers.'
+                  : 'Reconnecting… Showing the last saved score.'}
+              <button onClick={retry}>Retry</button>
+            </div>
+          )}
+          {page !== 'history' && page !== 'matches' && <CompetitionBar fixture={fixture} />}
+          {page === 'matches' ? (
+            <Matches m={m} />
+          ) : page === 'history' ? (
+            <Results game={m?.game} />
+          ) : !m ? (
+            status === 'error' || status === 'offline' ? (
+              <Retry retry={retry} label="Match unavailable" />
+            ) : (
+              <section className="panel">
+                <Loading />
+                <Loading />
+              </section>
+            )
           ) : (
-            <section className="panel">
-              <Loading />
-              <Loading />
-            </section>
-          )
-        ) : (
-          <>
-            {page === 'live' ? (
-              <Hero
-                match={m}
-                status={status}
-                bursts={bursts}
-                notify={notify}
-                share={() =>
-                  shareScore(m, notify).catch((e) => {
-                    if (e.name !== 'AbortError') notify('Couldn’t share the score. Please retry.')
-                  })
-                }
-              />
-            ) : (
-              <ScoreRibbon match={m} status={status} />
-            )}
-            {page === 'live' && <LivePulse m={m} balls={balls} />}
-            {page === 'history' ? (
-              <HistoryPage current={m.game} />
-            ) : page === 'analytics' || page === 'players' ? (
-              <AnalysisPage key={page + navigation} page={page} m={m} balls={balls} />
-            ) : (
-              <div className={'layout page-' + page}>
-                <div className="stack" key={page + navigation}>
-                  {page === 'live' && (
-                    <>
-                      {stats}
-                      {feed}
-                      {graphs}
-                    </>
-                  )}
-                  {page === 'feed' && feed}
-                  {page === 'predict' && predict}
-                  {page === 'ask' && (
-                    <Ask notify={notify} match={m} balls={balls} status={status} />
-                  )}
-                  {page === 'chat' && chatView}
-                  {page === 'board' && boardView}
-                  {page === 'admin' && <Admin m={m} notify={notify} />}
+            <>
+              {page === 'live' ? (
+                <Hero
+                  match={m}
+                  status={status}
+                  bursts={bursts}
+                  notify={notify}
+                  share={() =>
+                    shareScore(m, notify).catch((e) => {
+                      if (e.name !== 'AbortError') notify('Couldn’t share the score. Please retry.')
+                    })
+                  }
+                />
+              ) : (
+                <ScoreRibbon match={m} status={status} />
+              )}
+              {page === 'live' && <LivePulse m={m} balls={balls} />}
+              {page === 'analytics' || page === 'players' ? (
+                <AnalysisPage key={page + navigation} page={page} m={m} balls={balls} />
+              ) : (
+                <div className={'layout page-' + page}>
+                  <div className="stack" key={page + navigation}>
+                    {page === 'live' && (
+                      <>
+                        {stats}
+                        {feed}
+                        {graphs}
+                      </>
+                    )}
+                    {page === 'feed' && feed}
+                    {page === 'predict' && predict}
+                    {page === 'ask' && (
+                      <Ask notify={notify} match={m} balls={balls} status={status} />
+                    )}
+                    {page === 'chat' && chatView}
+                    {page === 'board' && boardView}
+                    {page === 'admin' && <Admin m={m} notify={notify} />}
+                  </div>
+                  <aside className="stack">
+                    {page === 'predict' || page === 'board' ? (
+                      <>
+                        {page === 'predict' ? boardView : predict}
+                        {prob}
+                      </>
+                    ) : page === 'live' ? (
+                      <>
+                        {prob}
+                        {predict}
+                        {chatView}
+                      </>
+                    ) : (
+                      <>
+                        {prob}
+                        {page === 'feed' ? predict : feed}
+                      </>
+                    )}
+                  </aside>
                 </div>
-                <aside className="stack">
-                  {page === 'predict' || page === 'board' ? (
-                    <>
-                      {page === 'predict' ? boardView : predict}
-                      {prob}
-                    </>
-                  ) : page === 'live' ? (
-                    <>
-                      {prob}
-                      {predict}
-                      {chatView}
-                    </>
-                  ) : (
-                    <>
-                      {prob}
-                      {page === 'feed' ? predict : feed}
-                    </>
-                  )}
-                </aside>
-              </div>
-            )}
-          </>
+              )}
+            </>
+          )}
+        </main>
+        <Footer download={download} />
+        {dialog === 'install' && (
+          <InstallApp
+            close={close}
+            prompt={install}
+            installed={installed}
+            clear={() => setInstall(null)}
+          />
         )}
-      </main>
-      <Footer download={download} />
-      {dialog === 'install' && (
-        <InstallApp
-          close={close}
-          prompt={install}
-          installed={installed}
-          clear={() => setInstall(null)}
-        />
-      )}
-      {dialog === 'replay' && m && <Replay m={m} balls={balls} close={close} />}
-      {dialog === 'duel' && <Matchups balls={balls} close={close} />}
-      {dialog === 'audio' && <AudioOptions audio={audio} close={close} />}
-      {audio.mode && !dialog && (
-        <button aria-label="Stop live audio" className="radio-stop" onClick={() => audio.start('')}>
-          <Radio size={16} />
-          Stop audio
-        </button>
-      )}
+        {dialog === 'replay' && m && <Replay m={m} balls={balls} close={close} />}
+        {dialog === 'duel' && <Matchups balls={balls} close={close} />}
+        {dialog === 'audio' && <AudioOptions audio={audio} close={close} />}
+        {audio.mode && !dialog && (
+          <button
+            aria-label="Stop live audio"
+            className="radio-stop"
+            onClick={() => audio.start('')}
+          >
+            <Radio size={16} />
+            Stop audio
+          </button>
+        )}
+      </FixtureContext.Provider>
       {dialog === 'login' && <Login finish={finish} close={close} />}
       {dialog === 'settings' && (
         <Preferences

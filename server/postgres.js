@@ -1,7 +1,8 @@
 import pg from 'pg'
 import bcrypt from 'bcrypt'
 import Redis from 'ioredis'
-import { teams, nextOver, points, template } from '../shared/cricket.js'
+import { fixtureFor, channels, matchInfo } from '../shared/fixtures.js'
+import { nextOver, points, template } from '../shared/cricket.js'
 import { localSource } from '../shared/offline.js'
 import { delivery, highlights, scoreboard } from './score.js'
 import { fail } from './repository.js'
@@ -74,23 +75,20 @@ BEGIN
   INSERT INTO public.kb_budget VALUES(feature,at_ms);
   RETURN true;
 END $$;`
-const fresh = (speed, game = 1, seq = 0) => ({
-  id: 'demo',
+const fresh = (id, speed, game = 1, seq = 0, fixture = fixtureFor(id, game)) => ({
+  id,
+  fixture,
   innings: 1,
   game,
   seq,
-  teams,
+  teams: fixture.teams,
   startSeq: seq + 1,
   status: 'live',
   speed,
   resume_at: 0,
   summaries: [],
-  scoreboard: scoreboard([], 1),
+  scoreboard: scoreboard([], 1, fixture),
 })
-const sql =
-  (client) =>
-  async (query, ...args) =>
-    (await client.query(query, args)).rows
 const boardSQL = `
  WITH attempts AS (
  SELECT *,sum(CASE WHEN points<>10 THEN 1 ELSE 0 END)
@@ -104,18 +102,40 @@ const boardSQL = `
  SELECT row_number() OVER(ORDER BY points DESC,correct DESC,"userId")::int AS rank,* FROM totals
  ) SELECT * FROM ranked WHERE rank<=50 OR "userId"=$1 ORDER BY rank`
 
-export async function postgres(config) {
-  const pool = new pg.Pool({
-    connectionString: config.database,
-    max: 5,
-    idleTimeoutMillis: 10000,
-    connectionTimeoutMillis: 10000,
-    query_timeout: 6000,
-    keepAlive: true,
-    keepAliveInitialDelayMillis: 1000,
-    allowExitOnIdle: true,
-  })
-  pool.on('error', (e) => log('postgres.pool', { code: e.code }))
+// Each competition owns its sequence, journal, picks and chat. Only identifiers
+// from the static competition catalogue enter SQL. Accounts, quotas, the pool
+// and the directory of active scorecards stay shared. Legacy tables are unchanged.
+export async function postgres(config, channel = 'demo', rootPool) {
+  if (!channels.includes(channel)) throw Error('Unknown competition')
+  const prefix = channel === 'demo' ? 'kb_' : 'kb_' + channel.replaceAll('-', '_') + '_'
+  const scoped = (query) =>
+    query
+      .replace(
+        /\bkb_(balls|ball_game|picks|open|chat|games|events|event_time|live_ball)\b/g,
+        prefix + '$1',
+      )
+      .replaceAll("'demo'", "'" + channel + "'")
+      .replaceAll(
+        'pg_advisory_xact_lock(70004)',
+        'pg_advisory_xact_lock(' + (70004 + 10 * channels.indexOf(channel)) + ')',
+      )
+  const sql =
+    (client) =>
+    async (query, ...args) =>
+      (await client.query(scoped(query), args)).rows
+  const pool =
+    rootPool ||
+    new pg.Pool({
+      connectionString: config.database,
+      max: 5,
+      idleTimeoutMillis: 10000,
+      connectionTimeoutMillis: 10000,
+      query_timeout: 6000,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 1000,
+      allowExitOnIdle: true,
+    })
+  if (!rootPool) pool.on('error', (e) => log('postgres.pool', { code: e.code }))
   const all = sql(pool),
     one = async (...args) => (await all(...args))[0]
   async function transaction(fn) {
@@ -160,7 +180,7 @@ export async function postgres(config) {
   }
   const account = (email) => one('SELECT * FROM kb_users WHERE email=$1', email)
   // Serialize cold starts. Skip DDL and bcrypt on ordinary warm-up paths.
-  const version = await one(`SELECT to_regclass('public.kb_settings') present,
+  const version = await one(`SELECT to_regclass('public.kb_balls') present,
     to_regprocedure('public.kb_reserve_v3(text,double precision,integer,integer)') slots`)
   if (!version.present || !version.slots)
     await transaction(async (q) => {
@@ -169,30 +189,32 @@ export async function postgres(config) {
         await q(ddl)
         await q(
           'INSERT INTO kb_state VALUES ($1,0,$2) ON CONFLICT DO NOTHING',
-          'demo',
-          fresh(config.interval),
+          channel,
+          fresh(channel, config.interval),
         )
       }
       if (!version.slots) await q(reservations)
     })
-  const admin = await account(config.adminEmail)
-  if (!admin) {
-    const hash = await bcrypt.hash(config.adminPassword, 10)
-    await all(
-      "INSERT INTO kb_users(email,name,password_hash,role) VALUES($1,'Match admin',$2,'admin') ON CONFLICT DO NOTHING",
-      config.adminEmail,
-      hash,
-    )
-  } else if (admin.role !== 'admin') throw Error('ADMIN_EMAIL belongs to a fan')
-  else if (
-    config.explicitAdmin &&
-    !(await bcrypt.compare(config.adminPassword, admin.password_hash))
-  ) {
-    await all(
-      'UPDATE kb_users SET password_hash=$1 WHERE id=$2',
-      await bcrypt.hash(config.adminPassword, 10),
-      admin.id,
-    )
+  if (!rootPool) {
+    const admin = await account(config.adminEmail)
+    if (!admin) {
+      const hash = await bcrypt.hash(config.adminPassword, 10)
+      await all(
+        "INSERT INTO kb_users(email,name,password_hash,role) VALUES($1,'Match admin',$2,'admin') ON CONFLICT DO NOTHING",
+        config.adminEmail,
+        hash,
+      )
+    } else if (admin.role !== 'admin') throw Error('ADMIN_EMAIL belongs to a fan')
+    else if (
+      config.explicitAdmin &&
+      !(await bcrypt.compare(config.adminPassword, admin.password_hash))
+    ) {
+      await all(
+        'UPDATE kb_users SET password_hash=$1 WHERE id=$2',
+        await bcrypt.hash(config.adminPassword, 10),
+        admin.id,
+      )
+    }
   }
   const gameRows = async (game, q = all) =>
     (await q('SELECT payload FROM kb_balls WHERE game=$1 ORDER BY seq', game)).map((r) => r.payload)
@@ -218,15 +240,30 @@ export async function postgres(config) {
   const replay = async (id, game) => {
     const rows = await gameRows(game)
     if (!rows.length) fail(404, 'No deliveries in this game')
+    const stored = await one('SELECT info FROM kb_games WHERE game=$1', game)
+    const fixture = stored
+      ? stored.info.fixture || fixtureFor(id, game)
+      : matchInfo(await snapshot())
     const last = rows.at(-1),
-      s = scoreboard(rows, last.innings)
+      s = scoreboard(rows, last.innings, fixture)
     const summaries = []
     for (const innings of [1, 2]) {
       if (innings > last.innings) break
-      const score = scoreboard(rows, innings)
+      const score = scoreboard(rows, innings, fixture)
       if (score.finished) summaries.push({ innings, highlights: highlights(score) })
     }
-    return { id, game, innings: last.innings, seq: last.seq, balls: rows, scoreboard: s, summaries }
+    return {
+      id,
+      game,
+      fixture,
+      teams: fixture.teams,
+      startedAt: rows[0].ts,
+      innings: last.innings,
+      seq: last.seq,
+      balls: rows,
+      scoreboard: s,
+      summaries,
+    }
   }
   const leaderboard = (id, uid = 0) => all(boardSQL, uid)
   async function predict(id, uid, { innings, over, bucket }) {
@@ -284,17 +321,28 @@ export async function postgres(config) {
           offset - 1,
         )
       )?.game,
-    games: async (id, before) => {
+    games: async (
+      id,
+      before,
+      until = Number.MAX_SAFE_INTEGER,
+      { from = 1, limit = 12, complete = null } = {},
+    ) => {
       // Older deployments used long wicket names and did not persist the
       // innings. The last recorded ball also disambiguates a partial chase.
       const rows = await all(
         `SELECT g.info, (b.payload->>'innings')::int AS innings FROM kb_games g
          LEFT JOIN kb_balls b ON b.seq=(g.info->>'lastSeq')::int
-         WHERE g.game<$1 ORDER BY g.game DESC LIMIT 12`,
+         WHERE g.game<$1 AND (g.info->>'endedAt')::bigint<$2 AND g.game>=$3 AND ($4::int IS NULL OR g.finished::int=$4) ORDER BY g.game DESC LIMIT $5`,
         before,
+        until,
+        from,
+        complete,
+        limit,
       )
       return rows.map(({ info, innings }) => ({
         ...info,
+        id,
+        fixture: matchInfo({ ...info, id }),
         innings: info.innings ?? innings ?? (info.completed ? 2 : 1),
         mumWickets: info.mumWickets ?? info.mumbaiWickets,
         delWickets: info.delWickets ?? info.delhiWickets,
@@ -345,7 +393,9 @@ export async function postgres(config) {
       ),
     unsubscribe: (url) => all('DELETE FROM kb_push WHERE endpoint=$1', url),
     subscriptions: async () => (await all('SELECT payload FROM kb_push')).map((r) => r.payload),
-    close: () => pool.end(),
+    listMatches: async () =>
+      (await all('SELECT snapshot FROM kb_state')).map((row) => row.snapshot),
+    close: () => (rootPool ? undefined : pool.end()),
   }
 
   // Every instance can try to advance the match. Exactly one locks the due row.
@@ -359,6 +409,9 @@ export async function postgres(config) {
   }
   const rememberGame = async (q, m, rows, finished) => {
     const info = {
+      id: channel,
+      fixture: matchInfo(m),
+      startedAt: rows[0].ts,
       game: m.game,
       firstSeq: rows[0].seq,
       lastSeq: m.seq,
@@ -390,7 +443,7 @@ export async function postgres(config) {
       if (action === 'reset') {
         const rows = await gameRows(m.game, q)
         if (rows.length) await rememberGame(q, m, rows, Boolean(m.scoreboard.result))
-        m = fresh(m.speed, m.game + 1, m.seq)
+        m = fresh(channel, m.speed, m.game + 1, m.seq)
       } else if (action === 'speed') m.speed = value
       else m.status = action === 'pause' ? 'paused' : 'live'
       await write(q, m, Date.now() + m.speed)
@@ -406,21 +459,23 @@ export async function postgres(config) {
       if (!row) return null
       let m = row.snapshot
       if (m.resume_at) {
-        if (m.innings === 2) m = fresh(m.speed, m.game + 1, m.seq)
+        if (m.innings === 2) m = fresh(channel, m.speed, m.game + 1, m.seq)
         else m.innings = 2
       }
       const rows = await gameRows(m.game, q)
-      const before = m.scoreboard.innings === m.innings ? m.scoreboard : scoreboard(rows, m.innings)
+      const before =
+        m.scoreboard.innings === m.innings ? m.scoreboard : scoreboard(rows, m.innings, m.fixture)
       const ball = delivery(m, before),
         line = template(ball)
       const events = []
       if (!before.currentOver.some((r) => r.over === ball.over))
         events.push({ type: 'over_start', game: m.game, innings: m.innings, over: ball.over })
       rows.push(ball)
-      const score = scoreboard(rows, m.innings)
+      const score = scoreboard(rows, m.innings, m.fixture)
       m = {
         ...m,
         seq: ball.seq,
+        startedAt: rows[0].ts,
         scoreboard: score,
         resume_at: score.finished ? ball.ts + m.speed : 0,
       }
@@ -500,9 +555,9 @@ export async function postgres(config) {
     nextCheck = 0,
     pub,
     sub
-  const topic = (config.redisPrefix || 'krikbuzz:') + 'pg-commit'
+  const topic = (config.redisPrefix || 'krikbuzz:') + 'pg-commit:' + channel
   const warn = (e) => log('shared.error', { code: e.code || e.name })
-  // LISTEN needs a session connection. Keep at most one per active gateway.
+  // LISTEN needs a session connection. Only listen while the channel has viewers.
   // Only the public over marker and delivery travel in this notification.
   // Postgres releases it on commit. Durable catch-up stays on the pooled URL.
   let listener,
@@ -544,7 +599,7 @@ export async function postgres(config) {
           inFlight = null
           for (const e of batch.events) {
             if (e.type === 'ball') e.viaNotify = true
-            receive('demo', JSON.stringify(e), e, batch.id)
+            receive(channel, JSON.stringify(e), e, batch.id)
           }
           early = batch.id
         }
@@ -555,7 +610,7 @@ export async function postgres(config) {
     })
     client
       .connect()
-      .then(() => client.query('LISTEN kb_live_ball'))
+      .then(() => client.query(scoped('LISTEN kb_live_ball')))
       .then(() => {
         if (client === listener) listening = true
       })
@@ -576,7 +631,7 @@ export async function postgres(config) {
     inFlight = null
     for (const e of batch.events) {
       if (batch.id === early && (e.type === 'ball' || e.type === 'over_start')) continue
-      receive('demo', JSON.stringify(e), e, batch.id)
+      receive(channel, JSON.stringify(e), e, batch.id)
     }
     cursor = batch.id
   }
@@ -685,7 +740,7 @@ export async function postgres(config) {
             { commentary: text, generated: 1 },
             ball.seq,
           )
-          await bus.publish('demo', { type: 'commentary', seq: ball.seq, text, generated: true })
+          await bus.publish(channel, { type: 'commentary', seq: ball.seq, text, generated: true })
         })
         if (summary)
           ai.enqueue(async () => {
@@ -698,7 +753,7 @@ export async function postgres(config) {
               JSON.stringify(revised),
               ball.game,
             )
-            await bus.publish('demo', {
+            await bus.publish(channel, {
               type: 'innings_summary',
               game: ball.game,
               innings: ball.innings,
@@ -729,5 +784,5 @@ export async function postgres(config) {
       },
     }
   }
-  return { repo, bus, simulator }
+  return { repo, bus, simulator, forChannel: (id) => postgres(config, id, pool) }
 }

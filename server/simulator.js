@@ -1,8 +1,8 @@
 import { log } from './config.js'
-export function simulator(repo, bus, ai, push) {
+export function simulator(repo, bus, ai, push, channel = 'demo') {
   let stopped = false,
     timer
-  const emit = (e) => bus.publish('demo', e)
+  const emit = (e) => bus.publish(channel, e)
   function step(random) {
     if (!bus.leads() || stopped) return
     const result = repo.tick(random)
@@ -16,7 +16,7 @@ export function simulator(repo, bus, ai, push) {
     ai.enqueue(async () => {
       const text = await ai.commentary(b)
       if (stopped || !text) return
-      repo.comment('demo', b.seq, text)
+      repo.comment(channel, b.seq, text)
       emit({ type: 'commentary', seq: b.seq, text, generated: true })
     })
     if (b.wicket) {
@@ -27,7 +27,7 @@ export function simulator(repo, bus, ai, push) {
     }
     if (results.length) {
       for (const p of results) emit({ type: 'prediction_result', ...p })
-      emit({ type: 'leaderboard', rows: repo.leaderboard('demo') })
+      emit({ type: 'leaderboard', rows: repo.leaderboard(channel) })
     }
     if (summary) {
       const send = (highlights) =>
@@ -46,7 +46,8 @@ export function simulator(repo, bus, ai, push) {
     clearTimeout(timer)
     if (stopped) return
     const state = repo.match()
-    const deadline = state.resume_at && state.status === 'live' ? state.resume_at : anchor + state.speed
+    const deadline =
+      state.resume_at && state.status === 'live' ? state.resume_at : anchor + state.speed
     const delay = Math.max(1, Math.min(state.speed, deadline - Date.now()))
     timer = setTimeout(() => {
       const started = Date.now()

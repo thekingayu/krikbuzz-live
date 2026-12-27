@@ -6,9 +6,17 @@ Follow a T20 chase ball by ball, call the next over and ask who turned the game.
 
 [**Run locally**](#run-locally) · [**Four-minute demo**](EVALUATION.md#a-four-minute-demo) · [**Architecture**](architecture.md) · [**API & WebSocket reference**](docs/reference.md#http-and-websocket-contract) · [**Test results**](EVALUATION.md#measured-locally)
 
-![Simulated match 17 after 13 overs of the chase. Mumbai scored 180 for 5. Delhi are 148 for 1 and need 33 from 42 balls.](docs/match-centre.png)
+![The Matches page showing six simulations with their scores, venues, playing XIs and links to the match centre](docs/competitions.png)
 
-**Mumbai Mavericks vs Delhi Dynamos** is a fictional, continuous simulation. Mumbai bat first. A new ball arrives every **2.5 seconds** by default, including at innings changes. The next game starts automatically. The illustrations here use [224 recorded deliveries from game 17](docs/match-17.csv).
+## Follow a competition
+
+[**All matches**](https://krikbuzz-live-delta.vercel.app/matches) · [World Cup](https://krikbuzz-live-delta.vercel.app/live?match=world-cup) · [IPL](https://krikbuzz-live-delta.vercel.app/live?match=ipl) · [BBL](https://krikbuzz-live-delta.vercel.app/live?match=bbl) · [International T20](https://krikbuzz-live-delta.vercel.app/live?match=t20i) · [Asia Cup](https://krikbuzz-live-delta.vercel.app/live?match=asia-cup) · [Classic](https://krikbuzz-live-delta.vercel.app/live?match=demo)
+
+The five new simulations cover **173 pairings** across 10 national teams, 10 IPL clubs and 8 Big Bash teams. Open **Playing XIs** for the batting order, captain and keeper. Representative XIs use [historical squad lists](docs/squads.md) from 2024 and 2024–25. The draw, roles and scores are simulated. The World Cup opens by default.
+
+[Match history](https://krikbuzz-live-delta.vercel.app/history) groups matches by local finish date. Select a competition to see the standings, switch seasons and reopen a game with its original players and venue. Scores, replay, chat and predictions stay separate between competitions. One sign-in works across all six.
+
+The active simulation delivers a ball every **2.5 seconds** by default. Hosted streams can sleep without viewers and resume from stored state. [Classic](https://krikbuzz-live-delta.vercel.app/live?match=demo) preserves the original `demo` contract and fictional Mumbai Mavericks vs Delhi Dynamos. The [sample match centre](docs/match-centre.png) and chase analysis use [224 recorded deliveries from Classic game 17](docs/match-17.csv).
 
 ## Download the app
 
@@ -47,7 +55,7 @@ Open [**Live**](http://localhost:3000/live) and check [API health](http://localh
 
 ## Follow the match
 
-The desktop header and mobile **More** menu open the same pages. Each has its own URL. Switching pages keeps the live connection and audio running.
+The desktop header and mobile **More** menu open the same pages. Switching pages within a competition keeps the live connection and audio running. Changing competitions opens its own stream.
 
 | Open live | What to try |
 | --- | --- |
@@ -149,8 +157,8 @@ Run these from the repository root. The latency results below are from local run
 
 | Command | What it checks | Recorded result |
 | --- | --- | --- |
-| `npm test` | Rules, API contract, permissions, archive, voice, UI calculations and Vercel routes | **62 passed** in 12 files |
-| `npm run build` | Production build | Root and 10 page URLs |
+| `npm test` | Rules, API contract, leagues, permissions, standings, archive, voice, UI calculations and Vercel routes | **65 passed** in 13 files |
+| `npm run build` | Production build | Root and 11 page URLs |
 | `npm run loadtest` | Running server, 50 clients × 8 balls | **400/400**, maximum upper bounds of 8 ms (default) and 10 ms (compact) |
 | `npm run reconnect` | Running server, interrupted connection | Ordered replay through live delivery |
 | `npm run test:traffic` | Accelerated match, innings and game rollover | **12,100** deliveries, maximum 22 ms |

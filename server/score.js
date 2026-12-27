@@ -1,4 +1,4 @@
-import { squads } from '../shared/cricket.js'
+import { matchInfo } from '../shared/fixtures.js'
 export { scoreboard } from '../shared/scoreboard.js'
 
 export function delivery(match, s, random = Math.random) {
@@ -34,7 +34,7 @@ export function delivery(match, s, random = Math.random) {
     ball_in_over: (s.legalBalls % 6) + 1,
     legal: +legal,
     batter: s.striker,
-    bowler: squads[2 - s.innings][10 - (over % 5)],
+    bowler: matchInfo(match).sides[2 - s.innings].xi[10 - (over % 5)],
     runs_bat,
     extras,
     extra_type,

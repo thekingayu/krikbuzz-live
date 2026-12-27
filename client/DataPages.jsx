@@ -10,8 +10,8 @@ import {
   Gauge,
   Sparkles,
   ChevronRight,
-  Trophy,
   Target,
+  Trophy,
   Crosshair,
   CircleDot,
   Flag,
@@ -19,15 +19,17 @@ import {
 } from 'lucide-react'
 import { Team, Player, Heading, Chip, Resource, Bat } from './common'
 import { Charts, Summary, Probability, Scorecard } from './Score'
-import { teams, overs } from '../shared/cricket'
-import { aggregate, inningsStats, leaders, form } from '../shared/analysis'
-import { historyResult, historyScore } from '../shared/archive'
-import { path, useResource, read } from './live'
-const short = ['MUM', 'DEL']
+import { overs } from '../shared/cricket'
+import { aggregate, inningsStats, leaders } from '../shared/analysis'
+import { matchInfo, matchUrl } from '../shared/fixtures'
+import { FixtureContext, useFixture } from './common'
+import { matchId, path, useResource, read } from './live'
+
 const colors = ['var(--blue)', 'var(--orange)']
 const pad = (n) => String(n).padStart(2, '0')
-const gameLink = (page, game) => '/' + page + (game ? '?game=' + game : '')
+const gameLink = (page, game) => matchUrl(page, matchId, game)
 export function ScoreRibbon({ match: m, status }) {
+  const short = useFixture().sides.map((t) => t.code)
   const s = m.scoreboard
   const state =
     status === 'live'
@@ -76,7 +78,7 @@ export function ScoreRibbon({ match: m, status }) {
       <span className="r-situation">
         {s.result ||
           (s.target
-            ? 'Delhi need ' + s.need + ' off ' + s.ballsLeft
+            ? short[1] + ' need ' + s.need + ' off ' + s.ballsLeft
             : 'Run rate ' + s.runRate.toFixed(2))}
       </span>
       <ChevronRight size={16} />
@@ -128,6 +130,7 @@ function GaugeRing({ value, color = 'var(--accent)' }) {
   )
 }
 export function LivePulse({ m, balls }) {
+  const short = useFixture().sides.map((t) => t.code)
   const s = m.scoreboard
   const a = inningsStats(balls, s.innings)
   const best = leaders(s).batters[0]
@@ -205,7 +208,16 @@ export function AnalysisPage({ page, m, balls }) {
     </>
   )
 }
-function Detail({ record: r, page, past }) {
+function Detail(props) {
+  return (
+    <FixtureContext.Provider value={matchInfo(props.record)}>
+      <MatchDetail {...props} />
+    </FixtureContext.Provider>
+  )
+}
+function MatchDetail({ record: r, page, past }) {
+  const { teams, sides, competition, venue } = useFixture()
+  const short = sides.map((t) => t.code)
   const [pick, setPick] = useState(null)
   const s = r.scoreboard,
     game = past ? r.game : null
@@ -247,9 +259,9 @@ function Detail({ record: r, page, past }) {
       {past && (
         <div className="result-note">
           <Flag size={16} />
-          {s.result || 'Partial scorecard · Match stopped early'}
+          {competition} · {venue} · {s.result || 'Partial scorecard · Match stopped early'}
           <span>
-            MUM {(s.first || s).runs}/{(s.first || s).wickets} · DEL{' '}
+            {short[0]} {(s.first || s).runs}/{(s.first || s).wickets} · {short[1]}{' '}
             {s.first ? s.runs + '/' + s.wickets : '—'}
           </span>
         </div>
@@ -296,6 +308,7 @@ function Detail({ record: r, page, past }) {
   )
 }
 function Momentum({ data, n }) {
+  const short = useFixture().sides.map((t) => t.code)
   const [stat, setStat] = useState('Runs')
   const [choice, setChoice] = useState(null)
   const a = data[n - 1]
@@ -664,6 +677,7 @@ function playerMetrics(balls, p, bat) {
     : [p.wickets, p.runs, p.overs, p.economy.toFixed(2), p.maidens, a.dots, a.boundaries]
 }
 function Comparisons({ s, balls }) {
+  const short = useFixture().sides.map((t) => t.code)
   const [bat, setBat] = useState(true)
   const list = leaders(s)
   const players = bat ? list.batters : list.bowlers
@@ -808,172 +822,5 @@ function Comparisons({ s, balls }) {
         })}
       </div>
     </section>
-  )
-}
-export function HistoryPage({ current }) {
-  const [cursors, setCursors] = useState([])
-  const before = cursors.at(-1)
-  const state = useResource(path + '/games' + (before ? '?before=' + before : ''), current)
-  const [filter, setFilter] = useState('All')
-  const set = (c) => {
-    setFilter('All')
-    setCursors(c)
-    window.scrollTo(0, 0)
-  }
-  return (
-    <>
-      <Caption title="Match history" archived>
-        <a className="secondary" href="/ask">
-          <Sparkles size={16} /> Ask the match
-        </a>
-      </Caption>
-      <Resource state={state}>
-        {(games) => {
-          const { complete, wins, ties } = form(games)
-          const shown = games.filter(
-            (g) => filter === 'All' || (filter === 'Completed' ? g.completed : !g.completed),
-          )
-          return (
-            <>
-              {complete.length > 0 && (
-                <div className="panel history-form">
-                  <div className="form-count">
-                    <Trophy size={23} />
-                    <div>
-                      <b>Head-to-head record</b>
-                      <small>
-                        {complete.length} completed on this page · {ties} tied
-                      </small>
-                    </div>
-                  </div>
-                  <div className="win-series">
-                    <div>
-                      <span>
-                        <Team i={0} />
-                        Mumbai <b>{wins[0]}</b>
-                      </span>
-                      <span>
-                        <b>{wins[1]}</b> Delhi <Team i={1} />
-                      </span>
-                    </div>
-                    <div className="series-bar">
-                      {[wins[0], ties, wins[1]].map((value, i) => (
-                        <i key={i} style={{ width: (value * 100) / complete.length + '%' }} />
-                      ))}
-                    </div>
-                  </div>
-                  <div className="series-trend" aria-label="Recent final scores">
-                    {complete
-                      .slice()
-                      .reverse()
-                      .map((g) => (
-                        <a
-                          key={g.game}
-                          href={'/analytics?game=' + g.game}
-                          title={'Match ' + g.game + ' · Mumbai ' + g.mumbai + ', Delhi ' + g.delhi}
-                          aria-label={'Match ' + g.game + ' scores ' + g.mumbai + ' and ' + g.delhi}
-                        >
-                          {[g.mumbai, g.delhi].map((runs, i) => (
-                            <i
-                              key={i}
-                              style={{
-                                height:
-                                  (100 * runs) /
-                                    Math.max(1, ...complete.flatMap((x) => [x.mumbai, x.delhi])) +
-                                  '%',
-                                background: colors[i],
-                              }}
-                            />
-                          ))}
-                        </a>
-                      ))}
-                  </div>
-                </div>
-              )}
-              <div className="history-controls">
-                <div className="switcher narrow">
-                  {['All', 'Completed', 'Partial'].map((t) => (
-                    <button key={t} aria-pressed={t === filter} onClick={() => setFilter(t)}>
-                      {t}
-                    </button>
-                  ))}
-                </div>
-                <small>
-                  {shown.length} {shown.length === 1 ? 'match' : 'matches'}
-                </small>
-              </div>
-              {shown.length === 0 ? (
-                <section className="panel empty">
-                  {!games.length
-                    ? 'No earlier matches yet. Completed games will appear here automatically.'
-                    : 'No matches with this filter on this page.'}
-                  <a className="text-action" href="/live">
-                    Watch live <ArrowRight size={16} />
-                  </a>
-                </section>
-              ) : (
-                <div className="history-grid">
-                  {shown.map((g) => (
-                    <article key={g.game} className="panel history-card">
-                      <div className="game-name">
-                        <span>Match {pad(g.game)}</span>
-                        <small>
-                          {g.completed ? 'Final' : 'Partial'} ·{' '}
-                          {new Date(g.endedAt).toLocaleString('en-IN', {
-                            day: 'numeric',
-                            month: 'short',
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}
-                        </small>
-                      </div>
-                      {teams.map((t, i) => (
-                        <div key={t} className="game-team">
-                          <Team i={i} />
-                          {t}
-                          <b>{historyScore(g, i)}</b>
-                        </div>
-                      ))}
-                      <p>
-                        {historyResult(g)} · {g.boundaries}{' '}
-                        {g.boundaries === 1 ? 'boundary' : 'boundaries'}
-                      </p>
-                      <div className="game-links">
-                        <a className="text-action" href={gameLink('analytics', g.game)}>
-                          <ChartNoAxesCombined size={16} />
-                          Analytics
-                        </a>
-                        <a href={gameLink('players', g.game)}>Players</a>
-                        <a href={gameLink('ask', g.game)}>
-                          <Sparkles size={15} />
-                          Ask
-                        </a>
-                      </div>
-                    </article>
-                  ))}
-                </div>
-              )}
-              <div className="page-controls">
-                {before && (
-                  <button className="secondary" onClick={() => set(cursors.slice(0, -1))}>
-                    <ArrowLeft size={16} />
-                    Newer
-                  </button>
-                )}
-                {games.length === 12 && games.at(-1).game > 1 && (
-                  <button
-                    className="secondary"
-                    onClick={() => set([...cursors, games.at(-1).game])}
-                  >
-                    Older
-                    <ArrowRight size={16} />
-                  </button>
-                )}
-              </div>
-            </>
-          )
-        }}
-      </Resource>
-    </>
   )
 }

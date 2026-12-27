@@ -1,3 +1,4 @@
+import { competitions, club } from './fixtures.js'
 // Resolve relative phrases against completed games, not the numerical game counter.
 // A manual reset can create a gap in that counter or leave a partial scorecard.
 export function matchScope(raw, selected) {
@@ -57,14 +58,45 @@ export function historyScore(g, i) {
 }
 
 export function historyResult(g) {
+  const [first, second] =
+    g.fixture?.id && g.fixture.id !== 'demo' ? g.fixture.teams : ['Mumbai', 'Delhi']
   if (!g.completed) return 'Stopped early'
   if (![g.mumbai, g.delhi].every(Number.isInteger)) return 'Final score unavailable'
   if (g.mumbai === g.delhi) return 'Match tied'
   if (g.mumbai > g.delhi) {
     const runs = g.mumbai - g.delhi
-    return 'Mumbai won by ' + runs + (runs === 1 ? ' run' : ' runs')
+    return first + ' won by ' + runs + (runs === 1 ? ' run' : ' runs')
   }
   const wickets = g.delWickets ?? g.delhiWickets
-  if (!Number.isInteger(wickets) || wickets < 0 || wickets >= 10) return 'Delhi won'
-  return 'Delhi won by ' + (10 - wickets) + (wickets === 9 ? ' wicket' : ' wickets')
+  if (!Number.isInteger(wickets) || wickets < 0 || wickets >= 10) return second + ' won'
+  return second + ' won by ' + (10 - wickets) + (wickets === 9 ? ' wicket' : ' wickets')
+}
+export function standings(id, games) {
+  const entries = new Map(
+    competitions[id].codes.map((code) => [
+      code,
+      { code, name: club(code).name, played: 0, won: 0, lost: 0, tied: 0, points: 0 },
+    ]),
+  )
+  for (const game of games) {
+    if (!game.completed || ![game.mumbai, game.delhi].every(Number.isInteger)) continue
+    const [a, b] = game.fixture.sides.map((t) => entries.get(t.code))
+    if (!a || !b) continue
+    a.played++
+    b.played++
+    if (game.mumbai === game.delhi) {
+      a.tied++
+      b.tied++
+      a.points++
+      b.points++
+    } else {
+      const [winner, loser] = game.mumbai > game.delhi ? [a, b] : [b, a]
+      winner.won++
+      winner.points += 2
+      loser.lost++
+    }
+  }
+  return [...entries.values()].sort(
+    (a, b) => b.points - a.points || b.won - a.won || a.name.localeCompare(b.name),
+  )
 }

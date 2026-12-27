@@ -1,4 +1,4 @@
-import { squads } from '../shared/cricket.js'
+import { playerNames } from '../shared/fixtures.js'
 
 // Keep quantities in order. Merely matching a set would permit swapping wickets and runs.
 const tokens = (s) =>
@@ -9,13 +9,17 @@ const tokens = (s) =>
     ) || []
 const numbers = (s) => tokens(s).join('|')
 export function safeFact(line, fact) {
-  if (typeof line !== 'string' || !line.trim() || line.length > 240 || /[\r\n<>]|https?:/i.test(line))
+  if (
+    typeof line !== 'string' ||
+    !line.trim() ||
+    line.length > 240 ||
+    /[\r\n<>]|https?:/i.test(line)
+  )
     return false
   if (numbers(line) !== numbers(fact)) return false
   if (/%|[^\x00-\x7f\u2010-\u201f]/u.test(line) && !fact.includes(line)) return false
   const order = (s) =>
-    squads
-      .flat()
+    playerNames
       .filter((n) => s.includes(n))
       .sort((a, b) => s.indexOf(a) - s.indexOf(b))
       .join('|')
@@ -64,7 +68,7 @@ export function safeCommentary(line, b) {
   )
     return false
   if (!line.includes(b.batter) && !line.includes(b.bowler)) return false
-  if (squads.flat().some((n) => n !== b.batter && n !== b.bowler && line.includes(n))) return false
+  if (playerNames.some((n) => n !== b.batter && n !== b.bowler && line.includes(n))) return false
   const text = line.replaceAll(b.batter, '').replaceAll(b.bowler, '').toLowerCase()
   if (
     /(?:mph|km|metres?|records?|century|half.century|milestone|stadium|crowd|previous|last over|third man|cover drive|long on|midwicket|yorker|bouncer|hat.trick|fastest|slowest|first ever|percent|%)/.test(

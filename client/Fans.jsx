@@ -419,7 +419,11 @@ export function Chat({ state, user, login, notify, compact }) {
             placeholder="Say something…"
             maxLength={400}
           />
-          <button className="primary" disabled={busy || !draft.trim()} aria-label={busy ? 'Sending' : 'Send'}>
+          <button
+            className="primary"
+            disabled={busy || !draft.trim()}
+            aria-label={busy ? 'Sending' : 'Send'}
+          >
             {busy ? '…' : <Send size={18} />}
           </button>
         </form>
@@ -501,9 +505,12 @@ export function Ask({ notify, match, balls, status }) {
     const r = (recog.current = new Speech())
     r.lang = lang
     r.onresult = (e) => setQuestion(e.results[0][0].transcript)
-    r.onerror = (e) => notify(e.error === 'no-speech'
-      ? 'No speech detected. Try again or record a question below.'
-      : 'Dictation unavailable. Try recording below or type.')
+    r.onerror = (e) =>
+      notify(
+        e.error === 'no-speech'
+          ? 'No speech detected. Try again or record a question below.'
+          : 'Dictation unavailable. Try recording below or type.',
+      )
     r.onend = () => setListening(false)
     try {
       r.start()
@@ -622,6 +629,7 @@ export function Ask({ notify, match, balls, status }) {
                     'Top scorer two matches ago?',
                   ]),
               ...suggestions,
+              ...(match.id !== 'demo' ? ['What is the venue?', 'Who is playing?'] : []),
             ]
         ).map((x) => (
           <button key={x} className="secondary" onClick={() => ask(x)} disabled={busy}>

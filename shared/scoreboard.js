@@ -1,8 +1,11 @@
-import { squads, teams, overs } from './cricket.js'
+import { overs } from './cricket.js'
+import { matchInfo } from './fixtures.js'
 const round = (x) => Number(x.toFixed(2))
-export function scoreboard(balls, innings = 1) {
+export function scoreboard(balls, innings = 1, fixture = matchInfo(balls[0])) {
+  const { teams, sides } = fixture
+  const squads = sides.map((t) => t.xi)
   const rows = balls.filter((b) => b.innings === innings)
-  const first = innings === 2 ? scoreboard(balls, 1) : null
+  const first = innings === 2 ? scoreboard(balls, 1, fixture) : null
   const target = first ? first.runs + 1 : null
   const batting = squads[innings - 1],
     fielding = squads[2 - innings]
@@ -17,7 +20,8 @@ export function scoreboard(balls, innings = 1) {
     bowl = {},
     byOver = [],
     fall = []
-  const batter = (name) => (bats[name] ??= { name, runs: 0, balls: 0, fours: 0, sixes: 0, out: null })
+  const batter = (name) =>
+    (bats[name] ??= { name, runs: 0, balls: 0, fours: 0, sixes: 0, out: null })
   for (const b of rows) {
     const hit = batter(b.batter)
     const arm = (bowl[b.bowler] ??= { name: b.bowler, balls: 0, runs: 0, wickets: 0, maidens: 0 })

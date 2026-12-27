@@ -1,3 +1,5 @@
+import { matchInfo, competitions } from '../shared/fixtures'
+import { matchId } from './live'
 import React, { useState, useEffect } from 'react'
 import {
   LogOut,
@@ -164,7 +166,7 @@ export function Preferences({ close, user, logout, notify, download }) {
         )}
         <button onClick={toggle} disabled={busy} role="switch" aria-checked={enabled}>
           <Bell size={19} />
-          Wicket notifications <span className="switch" />
+          Wicket alerts · {competitions[matchId].label} <span className="switch" />
         </button>
         {enabled && (
           <button onClick={sample}>
@@ -337,13 +339,29 @@ export async function shareScore(m, notify, download = false) {
   ctx.fillText('Krikbuzz Live', 60, 82)
   ctx.fillStyle = 'white'
   ctx.font = '30px Arial'
-  ctx.fillText('T20   /   Match ' + m.game, 905, 82)
+  const fixture = matchInfo(m)
+  ctx.textAlign = 'right'
+  ctx.fillText(fixture.competition + '   /   Match ' + m.game, 1140, 82)
+  ctx.font = '24px Arial'
+  ctx.fillText(fixture.venue + '   ·   Simulation', 1140, 120)
+  ctx.textAlign = 'left'
   const s = m.scoreboard
   m.teams.forEach((t, i) => {
     const a = i ? (s.innings === 2 ? s : null) : s.first || s
-    ctx.drawImage(logos, 360 * i, 0, 360, 360, 65, 145 + i * 160, 128, 128)
+    if (fixture.id !== 'demo') {
+      const team = fixture.sides[i]
+      ctx.fillStyle = team.color
+      ctx.beginPath()
+      ctx.arc(128, 209 + i * 160, 58, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.font = 'bold 34px Arial'
+      ctx.fillStyle = 'white'
+      ctx.textAlign = 'center'
+      ctx.fillText(team.code, 128, 221 + i * 160)
+      ctx.textAlign = 'left'
+    } else ctx.drawImage(logos, 360 * i, 0, 360, 360, 65, 145 + i * 160, 128, 128)
     ctx.font = 'bold 42px Arial'
-    ctx.fillText(t, 215, 223 + i * 160)
+    ctx.fillText(t, 215, 223 + i * 160, 555)
     ctx.font = 'bold 54px Arial'
     ctx.fillText(a ? a.runs + '/' + a.wickets : 'Yet to bat', 795, 225 + i * 160)
     if (a) {
@@ -357,6 +375,7 @@ export async function shareScore(m, notify, download = false) {
       'Run rate ' + s.runRate.toFixed(2) + (s.target ? '    •    Target ' + s.target : ''),
     65,
     560,
+    1070,
   )
   const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'))
   const file = new File([blob], 'krikbuzz-score.png', { type: 'image/png' })

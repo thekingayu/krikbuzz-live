@@ -36,3 +36,7 @@ CREATE TABLE IF NOT EXISTS subscriptions(endpoint TEXT PRIMARY KEY,data TEXT);
 CREATE TABLE IF NOT EXISTS chat_attempts(user_id INTEGER, ts INTEGER);
 CREATE INDEX IF NOT EXISTS chat_time ON chat_attempts(ts);
 CREATE INDEX IF NOT EXISTS over_picks ON predictions(match_id,game,innings,"over",scored,bucket);
+CREATE TABLE IF NOT EXISTS fixtures(
+ match_id TEXT NOT NULL,game INTEGER NOT NULL,fixture TEXT NOT NULL,
+ PRIMARY KEY(match_id,game)
+);

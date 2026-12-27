@@ -32,7 +32,7 @@ export class RedisPubSub {
     this.sub.on('message', (channel, raw) =>
       fn(channel.slice(this.prefix.length + 6), raw, JSON.parse(raw)),
     )
-    await this.sub.subscribe(this.prefix + 'match:demo')
+    await this.sub.subscribe(this.prefix + 'match:' + (this.channel || 'demo'))
     await this.renew()
     this.timer = setInterval(() => this.renew(), 400)
   }
@@ -41,7 +41,7 @@ export class RedisPubSub {
     this.renewing = true
     const wasLeader = this.leads()
     const t = Date.now(),
-      key = this.prefix + 'krikbuzz:leader'
+      key = this.prefix + 'krikbuzz:leader:' + (this.channel || 'demo')
     try {
       const renewed = await this.pub.eval(
         'if redis.call("get",KEYS[1])==ARGV[1] then return redis.call("pexpire",KEYS[1],1800) end return 0',
