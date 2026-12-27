@@ -16,7 +16,10 @@ function restoreRoute(req, socket) {
 
 export async function createPreview(env = process.env) {
   const password = env.ADMIN_PASSWORD
-  const database = env.DATABASE_URL || env.POSTGRES_URL
+  // The migrated store uses Vercel's LIVE prefix. Keep LISTEN and all writes
+  // on the same database even while the original integration is connected.
+  const live = env.LIVE_DATABASE_URL || env.LIVE_POSTGRES_URL
+  const database = live || env.DATABASE_URL || env.POSTGRES_URL
   if (env.VERCEL_ENV === 'production' && !database)
     throw Error('Production requires shared Postgres')
   const config = settings({
@@ -30,7 +33,9 @@ export async function createPreview(env = process.env) {
       password && password !== 'Admin@12345' ? password : randomBytes(32).toString('hex'),
   })
   config.database = database
-  config.listenerDatabase = database && (env.DATABASE_URL_UNPOOLED || env.POSTGRES_URL_NON_POOLING)
+  config.listenerDatabase = live
+    ? env.LIVE_DATABASE_URL_UNPOOLED || env.LIVE_POSTGRES_URL_NON_POOLING
+    : database && (env.DATABASE_URL_UNPOOLED || env.POSTGRES_URL_NON_POOLING)
   config.explicitAdmin = Boolean(password && password !== 'Admin@12345')
   const runtime = await createApp(config)
   runtime.server.prependListener('request', (req) => restoreRoute(req, false))
