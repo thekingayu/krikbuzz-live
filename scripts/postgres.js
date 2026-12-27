@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { randomUUID } from 'node:crypto'
@@ -154,6 +155,15 @@ try {
   assert.equal(sample.balls.at(-1).seq, sample.seq)
   await call(0, path + '/leaderboard')
   await call(1, path + '/poll?innings=1&over=0')
+  if (process.env.CHECK_LEAGUES === '1') {
+    const check = spawn(process.execPath, ['scripts/leagues-load.js'], {
+      env: { ...process.env, BASE_URL: urls[0] },
+      stdio: 'inherit',
+      windowsHide: true,
+    })
+    const [code] = await once(check, 'exit')
+    assert.equal(code, 0, 'Concurrent league timing failed')
+  }
   for (const ws of sockets) ws.terminate()
   await Promise.all(servers.map((s) => s.close()))
   await boot(0)

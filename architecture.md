@@ -149,6 +149,8 @@ The [schema](server/schema.sql) uses `match_id` for a competition stream and `ga
 
 ### How competitions stay separate
 
+The 27 December follow-up [multiplexes delivery notifications](server/signals.js). A gateway listens to the six fixed PostgreSQL topics on one session and routes each message only to its matching room. Optional Redis wake-ups share a publisher and subscriber. After a listener reconnects, each active room immediately checks its durable journal. Identical simultaneous replay requests within one room and range reuse a pending read. The server discards it when the query finishes.
+
 The [room registry](server/app.js) opens a simulator and an event bus on first use of each allowed competition ID. [Postgres](server/postgres.js) shares a connection pool and accounts, signing keys, anti-abuse limits and model budgets. Each competition has its own state row, event journal, notification topic and tables for deliveries, picks, games and chat. Only predefined identifiers select a namespace. The original Classic tables and sequences stay in place. On Vercel a stream can sleep between visits. Active viewers drive simulation and a due-row lock elects the writer for each delivery.
 
 The [socket hub](server/hub.js) subscribes to the selected competition. Sequence numbers increase across games within that competition. Browsers keep a separate score, sequence, bookmarks and recent archive for each stream. Switching competitions reopens the socket with that stream’s own cursor. Wicket push follows the last competition enabled on the device.

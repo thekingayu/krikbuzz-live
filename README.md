@@ -18,6 +18,14 @@ The five new simulations cover **173 pairings** across 10 national teams, 10 IPL
 
 The active simulation delivers a ball every **2.5 seconds** by default. Hosted streams can sleep without viewers and resume from stored state. [Classic](https://krikbuzz-live-delta.vercel.app/live?match=demo) preserves the original `demo` contract and fictional Mumbai Mavericks vs Delhi Dynamos. The [sample match centre](docs/match-centre.png) and chase analysis use [224 recorded deliveries from Classic game 17](docs/match-17.csv).
 
+### 27 December 2026 follow-up
+
+[Release before this follow-up](https://github.com/thekingayu/krikbuzz-live/tree/548991a22acf7ca894939fbacaa42558c30581e5) · [Concurrent benchmark](scripts/leagues-load.js) · [Listener tests](test/signals.test.js)
+
+Six competitions now share one PostgreSQL notification session per active gateway. Identical concurrent replay reads share one query per room and range. The isolated Postgres run received **2,400 of 2,400** updates under one second across 300 simultaneous connections, with a 140 ms maximum upper bound. This is a local result.
+
+Run `node scripts/leagues-load.js` against a running local server, or set `BASE_URL` to a deployment you control. Set `COMPACT=1` for the browser’s compact stream. The test waits for all 300 replay acknowledgements and then measures eight consecutive balls per room. It reports setup retries, gaps, server dispatch time and conservative end-to-end bounds. A dropped measured connection, missing ball, sequence error, simulator gap over three seconds or receipt at or above one second fails the run.
+
 ## Download the app
 
 <a href="https://krikbuzz-live-delta.vercel.app/live?install=1"><img align="right" src="client/public/install-qr.png" width="123" height="123" alt="Scan to install Krikbuzz Live"></a>
@@ -157,7 +165,7 @@ Run these from the repository root. The latency results below are from local run
 
 | Command | What it checks | Recorded result |
 | --- | --- | --- |
-| `npm test` | Rules, API contract, leagues, permissions, standings, archive, voice, UI calculations and Vercel routes | **65 passed** in 13 files |
+| `npm test` | Rules, API contract, leagues, permissions, standings, archive, voice, UI calculations and Vercel routes | **66 passed** in 14 files |
 | `npm run build` | Production build | Root and 11 page URLs |
 | `npm run loadtest` | Running server, 50 clients × 8 balls | **400/400**, maximum upper bounds of 8 ms (default) and 10 ms (compact) |
 | `npm run reconnect` | Running server, interrupted connection | Ordered replay through live delivery |

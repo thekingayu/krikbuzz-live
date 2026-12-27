@@ -44,7 +44,7 @@ The clean installation, production build, automated suite, accelerated traffic c
 
 | Check | Result |
 | --- | --- |
-| `npm test` | 65 tests passed across thirteen files, including [league rotation and isolation](test/fixtures.test.js), [voice, 108 commentary combinations and quota timeout recovery](test/rubric.test.js), [Vercel preview checks](test/vercel.test.js) and [delayed delivery checks](test/compact.test.js) |
+| `npm test` | 66 tests passed across fourteen files, including [league rotation and isolation](test/fixtures.test.js), [voice, 108 commentary combinations and quota timeout recovery](test/rubric.test.js), [Vercel preview checks](test/vercel.test.js) and [delayed delivery checks](test/compact.test.js) |
 | `npm run build` | Production build passed with eleven page URLs plus the root document |
 | `npm run test:gemini` | Four real checks passed in one run with Gemini 3.5 Flash-Lite. Commentary 2,398 ms, grounded answer 1,027 ms, accepted chat 1,033 ms, denied chat 663 ms. The blocked message returned 422 and never appeared in storage. Separate runs saw intermittent Google 503 errors and timeouts. In these cases the local response remains available and the real API test reports a failed check. |
 | `npm run loadtest` against the local server | 50 clients × 8 consecutive balls, 400 of 400 received, maximum upper bounds of 8 ms (default) and 10 ms (compact) |

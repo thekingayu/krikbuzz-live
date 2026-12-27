@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   live:
-    if: github.event.repository.private == false && github.repository == 'thekingayu/krikbuzz-live' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[verify-live]'))
+    if: github.event.repository.private == false && github.repository == 'thekingayu/krikbuzz-live' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[verify-live]') || contains(github.event.head_commit.message, '[verify-leagues]'))
     runs-on: ubuntu-latest
     timeout-minutes: 9
     env:
@@ -27,7 +27,19 @@ jobs:
             sleep 5
           done
           exit 1
+      - name: Six simultaneous leagues, standard and compact, then reconnect
+        if: contains(github.event.head_commit.message, '[verify-leagues]')
+        run: |
+          failures=0
+          for mode in 0 1; do
+            COMPACT=$mode node scripts/leagues-load.js > result.txt || failures=1
+            cat result.txt | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "::notice title=League sample::$(cat result.txt)"
+          done
+          node scripts/reconnect.js
+          exit "$failures"
       - name: Three consecutive runs per stream and a reconnect
+        if: "!contains(github.event.head_commit.message, '[verify-leagues]')"
         run: |
           failures=0
           report() {

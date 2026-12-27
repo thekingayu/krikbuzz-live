@@ -1,6 +1,6 @@
 import pg from 'pg'
 import bcrypt from 'bcrypt'
-import Redis from 'ioredis'
+import { signals } from './signals.js'
 import { fixtureFor, channels, matchInfo } from '../shared/fixtures.js'
 import { nextOver, points, template } from '../shared/cricket.js'
 import { localSource } from '../shared/offline.js'
@@ -105,8 +105,9 @@ const boardSQL = `
 // Each competition owns its sequence, journal, picks and chat. Only identifiers
 // from the static competition catalogue enter SQL. Accounts, quotas, the pool
 // and the directory of active scorecards stay shared. Legacy tables are unchanged.
-export async function postgres(config, channel = 'demo', rootPool) {
+export async function postgres(config, channel = 'demo', rootPool, sharedSignals) {
   if (!channels.includes(channel)) throw Error('Unknown competition')
+  const gateway = sharedSignals || signals(config)
   const prefix = channel === 'demo' ? 'kb_' : 'kb_' + channel.replaceAll('-', '_') + '_'
   const scoped = (query) =>
     query
@@ -233,10 +234,22 @@ export async function postgres(config, channel = 'demo', rootPool) {
     return (inFlight = pending)
   }
   const snapshot = async () => (await connectionHead()).snapshot
-  const history = async (id, since = 0, limit = 5000) =>
-    (
-      await all('SELECT payload FROM kb_balls WHERE seq>$1 ORDER BY seq LIMIT $2', since, limit)
-    ).map((r) => r.payload)
+  // A reconnect wave often asks for the same range. Share only concurrent
+  // reads of a bounded, already-committed range, never an open-ended lookup.
+  const ranges = new Map()
+  const history = (id, since = 0, limit = 5000) => {
+    const read = () =>
+      all('SELECT payload FROM kb_balls WHERE seq>$1 ORDER BY seq LIMIT $2', since, limit).then(
+        (rows) => rows.map((r) => r.payload),
+      )
+    if (limit > 256) return read()
+    const key = since + ':' + limit
+    if (!ranges.has(key)) {
+      const pending = read().finally(() => ranges.delete(key))
+      ranges.set(key, pending)
+    }
+    return ranges.get(key)
+  }
   const replay = async (id, game) => {
     const rows = await gameRows(game)
     if (!rows.length) fail(404, 'No deliveries in this game')
@@ -395,7 +408,11 @@ export async function postgres(config, channel = 'demo', rootPool) {
     subscriptions: async () => (await all('SELECT payload FROM kb_push')).map((r) => r.payload),
     listMatches: async () =>
       (await all('SELECT snapshot FROM kb_state')).map((row) => row.snapshot),
-    close: () => (rootPool ? undefined : pool.end()),
+    close: () => {
+      if (rootPool) return
+      gateway.close()
+      return pool.end()
+    },
   }
 
   // Every instance can try to advance the match. Exactly one locks the due row.
@@ -553,45 +570,11 @@ export async function postgres(config, channel = 'demo', rootPool) {
     checking,
     serving = false,
     nextCheck = 0,
-    pub,
-    sub
-  const topic = (config.redisPrefix || 'krikbuzz:') + 'pg-commit:' + channel
+    early = 0
   const warn = (e) => log('shared.error', { code: e.code || e.name })
-  // LISTEN needs a session connection. Only listen while the channel has viewers.
-  // Only the public over marker and delivery travel in this notification.
-  // Postgres releases it on commit. Durable catch-up stays on the pooled URL.
-  let listener,
-    reconnect,
-    idle,
-    early = 0,
-    listening = false
-  function disconnect() {
-    clearTimeout(reconnect)
-    clearTimeout(idle)
-    const client = listener
-    listener = null
-    listening = false
-    client?.end().catch(warn)
-  }
-  function listen() {
-    clearTimeout(idle)
-    if (!config.listenerDatabase || stopped || listener || !viewers()) return
-    const client = new pg.Client({
-      connectionString: config.listenerDatabase,
-      connectionTimeoutMillis: 4000,
-      keepAlive: true,
-      keepAliveInitialDelayMillis: 1000,
-    })
-    listener = client
-    function lost() {
-      if (listener !== client) return
-      disconnect()
-      if (!stopped && viewers()) reconnect = setTimeout(listen, 5000)
-    }
-    client.on('error', lost)
-    client.on('end', lost)
-    client.on('notification', ({ payload }) => {
-      if (stopped || client !== listener || !viewers()) return
+  function notified(payload) {
+    if (stopped || !viewers()) return
+    if (payload) {
       try {
         const batch = JSON.parse(payload)
         if (batch.id <= cursor) return
@@ -606,26 +589,10 @@ export async function postgres(config, channel = 'demo', rootPool) {
       } catch (e) {
         warn(e)
       }
-      drain(true).catch(warn)
-    })
-    client
-      .connect()
-      .then(() => client.query(scoped('LISTEN kb_live_ball')))
-      .then(() => {
-        if (client === listener) listening = true
-      })
-      .catch(lost)
-  }
-  repo.viewerChange = () => {
-    if (viewers()) listen()
-    else if (!stopped) {
-      clearTimeout(idle)
-      idle = setTimeout(disconnect, 4000)
-      idle.unref()
     }
+    drain(true).catch(warn)
   }
-  // Redis carries a wake-up signal only. A slow/unavailable subscriber always
-  // catches up through the Postgres journal. Never publish tokens or fan data.
+  repo.viewerChange = () => gateway.watch(channel, !stopped && viewers() ? notified : null)
   function deliver(batch) {
     if (stopped || batch.id <= cursor) return
     inFlight = null
@@ -636,7 +603,7 @@ export async function postgres(config, channel = 'demo', rootPool) {
     cursor = batch.id
   }
   function wake(batch) {
-    if (pub?.status === 'ready') pub.publish(topic, '1').catch(() => {})
+    gateway.wake(channel)
     // Only publish immediately after commit and only for a contiguous ID.
     // Racing journal reads skip duplicates, gaps are filled in database order.
     if (batch && batch.id === cursor + 1) deliver(batch)
@@ -646,25 +613,6 @@ export async function postgres(config, channel = 'demo', rootPool) {
     async open(fn) {
       receive = fn
       cursor = (await one('SELECT coalesce(max(id),0) id FROM kb_events')).id
-      if (
-        config.redis &&
-        (config.redis.startsWith('rediss:') ||
-          /^redis:\/\/(localhost|127\.0\.0\.1):/.test(config.redis))
-      ) {
-        pub = new Redis(config.redis, {
-          maxRetriesPerRequest: 1,
-          enableOfflineQueue: false,
-          connectTimeout: 2500,
-          retryStrategy: (n) => (n < 3 ? 1000 : null),
-        })
-        sub = pub.duplicate({ enableOfflineQueue: true })
-        pub.on('error', () => {})
-        sub.on('error', () => {})
-        sub.on('message', () => {
-          if (viewers()) drain(true).catch(warn)
-        })
-        sub.subscribe(topic).catch(() => {})
-      }
     },
     async publish(id, event) {
       try {
@@ -675,13 +623,11 @@ export async function postgres(config, channel = 'demo', rootPool) {
       }
     },
     leads: () => serving,
-    listening: () => listening,
+    listening: gateway.listening,
     async close() {
       stopped = true
-      disconnect()
+      gateway.watch(channel, null)
       clearInterval(timer)
-      pub?.disconnect()
-      sub?.disconnect()
       await checking?.catch(() => {})
     },
   }
@@ -784,5 +730,5 @@ export async function postgres(config, channel = 'demo', rootPool) {
       },
     }
   }
-  return { repo, bus, simulator, forChannel: (id) => postgres(config, id, pool) }
+  return { repo, bus, simulator, forChannel: (id) => postgres(config, id, pool, gateway) }
 }
